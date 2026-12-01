@@ -10,7 +10,7 @@ local TABS = {
     tip = "Warlocks who reached 60 recently. Best ones first: seen at %s, then seen again at 60.",
     empty = "No fresh 60s yet.\n\nWhen a warlock seen at %s shows up at 60 on a later scan, they land here." },
   { key = "watching", label = "Watching %s",
-    tip = "Warlocks at %s. Each one moves to Fresh 60s when a scan sees them at 60. Change the level with /dread watch 57, 58 or 59.",
+    tip = "Warlocks at %s. Each one moves to Fresh 60s when a scan sees them at 60. Change the level with /ds watch 57, 58 or 59.",
     empty = "No warlocks at %s seen yet.\n\nClick Scan (or bind a key to it) to start filling this list." },
   { key = "all60", label = "All 60s",
     tip = "Every level 60 warlock in the database, including ones that were already 60 when first seen.",
@@ -106,13 +106,14 @@ end
 
 function M.buttonTooltip(owner)
   local realm, cfg, t = DS.realm(), DS.db.settings, now()
-  local q, n = DS.scan.peek(realm, cfg, t)
+  local q, n, zones = DS.scan.peek(realm, cfg, t)
   local lines = {
     "Left-click: scan once (one /who for warlocks at " .. M.watchRange() .. " or 60).",
     "Right-click: open the list.  Shift-drag: move this button.",
     "Bind a key to it under Key Bindings > AddOns > Dreadsteeders.",
     " ",
-    "Next query: " .. q.label .. (n > 2 and ("  (" .. n .. " in the rotation)") or ""),
+    "Next query: " .. q.label,
+    "One cycle: the broad pass, then " .. zones .. " zones one by one (" .. n .. " clicks).",
   }
   local last = DS.scan.last
   if last then

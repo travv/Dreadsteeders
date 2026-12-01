@@ -2,7 +2,7 @@
 --
 -- C_FriendList.SendWho needs a hardware event (a click or keypress) on Forever. So a timer only
 -- ARMS the next scan; the scan itself is sent by M.fire, which runs only from the scan button's
--- OnClick (mouse or key binding) or the /dread scan slash command. Nothing on a timer calls M.fire.
+-- OnClick (mouse or key binding) or the /ds scan slash command. Nothing on a timer calls M.fire.
 --
 -- Each click sends one query from a rotation. A query that hits the 50-result cap is split on
 -- later rounds: a level range into single levels, a single level into one query per race.
@@ -23,9 +23,8 @@ M.armed = true
 M.nextArmAt = 0
 M.pending = nil          -- { q, sentAt, tok }
 M.lastSentAt = nil
-M.cursor = 0
 M.tok = 0
-M.last = nil             -- last completed scan, for the tooltip and /dread debug
+M.last = nil             -- last completed scan, for the tooltip and /ds debug
 M.muted = nil
 
 -- ---------------------------------------------------------------- names and classes
@@ -67,9 +66,54 @@ function M.races()
   return M.raceList
 end
 
+-- ---------------------------------------------------------------- zones
+
+-- Where 59s and 60s spend time (enUS names). Zones the scans actually see 59-60 warlocks in are
+-- learned on top of these, so Forever-specific names get picked up on their own.
+M.SEED_ZONES = {
+  "Burning Steppes", "Eastern Plaguelands", "Western Plaguelands", "Winterspring", "Silithus",
+  "Un'Goro Crater", "Felwood", "Azshara", "Searing Gorge", "Blasted Lands", "Deadwind Pass",
+  "Moonglade", "Blackrock Mountain", "Blackrock Depths", "Blackrock Spire", "Stratholme",
+  "Scholomance", "Dire Maul", "Molten Core",
+}
+M.CITY_ZONES = {
+  Alliance = { "Stormwind City", "Ironforge" },
+  Horde = { "Orgrimmar", "Undercity" },
+}
+M.LEARN_MIN = 2              -- learned zone joins the cycle after this many 59-60 warlock sightings
+M.EMPTY_SKIP = 4             -- this many empty zone queries in a row (two passes of 60 + 59) ...
+M.SKIP_SEC = 6 * 3600        -- ... skips the zone for this long
+
+local function zoneStat(realm, zone)
+  realm.zones = realm.zones or {}
+  local z = realm.zones[zone]
+  if not z then
+    z = { seen = 0, empty = 0 }
+    realm.zones[zone] = z
+  end
+  return z
+end
+
+-- Sorted by name, so the cycle order stays put as zones are learned.
+function M.zoneList(realm, now)
+  local set = {}
+  for _, z in ipairs(M.SEED_ZONES) do set[z] = true end
+  for _, z in ipairs(M.CITY_ZONES[UnitFactionGroup("player")] or {}) do set[z] = true end
+  for name, z in pairs(realm.zones or {}) do
+    if z.seen >= M.LEARN_MIN then set[name] = true end
+  end
+  local out = {}
+  for name in pairs(set) do
+    local z = realm.zones and realm.zones[name]
+    if not (z and z.skipUntil and z.skipUntil > now) then out[#out + 1] = name end
+  end
+  table.sort(out)
+  return out
+end
+
 -- ---------------------------------------------------------------- queries
 
-local function query(lo, hi, race)
+local function query(lo, hi, race, zone)
   local q = { lo = lo, hi = hi }
   q.text = lo == hi and tostring(lo) or (lo .. "-" .. hi)
   q.key = q.text
@@ -79,6 +123,11 @@ local function query(lo, hi, race)
     q.key = q.key .. "/r" .. race.id
     q.label = q.label .. " " .. race.name
   end
+  if zone then
+    q.zone = zone
+    q.key = q.key .. "/z" .. zone
+    q.label = q.label .. " in " .. zone
+  end
   return q
 end
 M.query = query
@@ -87,33 +136,36 @@ M.query = query
 function M.whoText(q)
   local classTag = WHO_TAG_CLASS or "c-"
   local raceTag = WHO_TAG_RACE or "r-"
+  local zoneTag = WHO_TAG_ZONE or "z-"
   local t = classTag .. '"' .. (M.className or "Warlock") .. '" ' .. q.text
   if q.raceName then t = t .. " " .. raceTag .. '"' .. q.raceName .. '"' end
+  if q.zone then t = t .. " " .. zoneTag .. '"' .. q.zone .. '"' end
   return t
 end
 
-function M.roots(cfg)
+function M.roots(cfg, zone)
   local lo = math.min(cfg.watchMin or 59, 60)
-  local out = { query(60, 60) }
-  if lo <= 59 then out[#out + 1] = query(lo, 59) end
+  local out = { query(60, 60, nil, zone) }
+  if lo <= 59 then out[#out + 1] = query(lo, 59, nil, zone) end
   return out
 end
 
 function M.children(q)
   if q.lo < q.hi then
     local out = {}
-    for l = q.lo, q.hi do out[#out + 1] = query(l, l) end
+    for l = q.lo, q.hi do out[#out + 1] = query(l, l, nil, q.zone) end
     return out
   end
   if not q.race then
     local out = {}
-    for _, r in ipairs(M.races()) do out[#out + 1] = query(q.lo, q.hi, r) end
+    for _, r in ipairs(M.races()) do out[#out + 1] = query(q.lo, q.hi, r, q.zone) end
     if #out > 0 then return out end
   end
   return nil
 end
 
-function M.leaves(realm, cfg, now)
+-- The queries for one stage: no zone (the broad pass) or one zone. Capped queries expand.
+function M.leaves(realm, cfg, now, zone)
   local out = {}
   local function expand(q)
     local at = realm.splits[q.key]
@@ -126,16 +178,55 @@ function M.leaves(realm, cfg, now)
     end
     out[#out + 1] = q
   end
-  for _, q in ipairs(M.roots(cfg)) do expand(q) end
+  for _, q in ipairs(M.roots(cfg, zone)) do expand(q) end
+  return out
+end
+
+-- The cycle: the broad pass, then each zone in turn, then back to the broad pass.
+-- Stage key "" is the broad pass; otherwise the zone name.
+function M.stages(realm, cfg, now)
   for key, at in pairs(realm.splits) do
     if now - at >= M.SPLIT_TTL then realm.splits[key] = nil end
+  end
+  local out = { { key = "", leaves = M.leaves(realm, cfg, now) } }
+  for _, z in ipairs(M.zoneList(realm, now)) do
+    out[#out + 1] = { key = z, leaves = M.leaves(realm, cfg, now, z) }
   end
   return out
 end
 
+M.pos = { stage = "", sub = 1 }
+
+-- The next query. With advance, moves the cycle on by one.
+function M.nextQuery(realm, cfg, now, advance)
+  local stages = M.stages(realm, cfg, now)
+  local si, sub = nil, M.pos.sub
+  for i, st in ipairs(stages) do
+    if st.key == M.pos.stage then si = i break end
+  end
+  if not si then
+    -- The zone we were in left the cycle (skipped). Carry on with the next one by name.
+    sub = 1
+    for i, st in ipairs(stages) do
+      if st.key > M.pos.stage then si = i break end
+    end
+    si = si or 1
+  end
+  if sub > #stages[si].leaves then
+    si = si % #stages + 1
+    sub = 1
+  end
+  local q = stages[si].leaves[sub]
+  if advance then M.pos = { stage = stages[si].key, sub = sub + 1 } end
+  return q, stages, si
+end
+
+-- Next query and the cycle length (for the tooltip).
 function M.peek(realm, cfg, now)
-  local leaves = M.leaves(realm, cfg, now)
-  return leaves[(M.cursor % #leaves) + 1], #leaves
+  local q, stages = M.nextQuery(realm, cfg, now, false)
+  local n = 0
+  for _, st in ipairs(stages) do n = n + #st.leaves end
+  return q, n, #stages - 1
 end
 
 -- ---------------------------------------------------------------- arming (timer side, never sends)
@@ -187,9 +278,7 @@ function M.fire(realm, cfg, now)
   if M.lastSentAt and now - M.lastSentAt < M.MIN_GAP then return false, "wait" end
   if M.whoWindowOpen() then return false, "whoopen" end
   if not M.classID and not M.resolveClass() then return false, "noclass" end
-  local leaves = M.leaves(realm, cfg, now)
-  local q = leaves[(M.cursor % #leaves) + 1]
-  M.cursor = M.cursor + 1
+  local q = M.nextQuery(realm, cfg, now, true)
   M.tok = M.tok + 1
   M.pending = { q = q, sentAt = now, tok = M.tok }
   M.lastSentAt = now
@@ -239,6 +328,10 @@ function M.onWhoList(realm, cfg, now)
     local info = C_FriendList.GetWhoInfo(i)
     if info and M.isWarlock(info) then
       found = found + 1
+      if info.area and info.area ~= "" and (info.level or 0) >= math.min(cfg.watchMin or 59, 59) then
+        local z = zoneStat(realm, info.area)
+        z.seen = z.seen + 1
+      end
       local rec, ev = DS.store.observe(realm, cfg, {
         name = M.normName(info.fullName), level = info.level, race = info.raceStr,
         guild = info.fullGuildName or "", zone = info.area, src = src,
@@ -252,6 +345,18 @@ function M.onWhoList(realm, cfg, now)
     DS.store.noteScan(realm, now)
     local capped = total > num
     M.last = { q = mine.q, num = num, total = total, warlocks = found, other = num - found, at = now, capped = capped }
+    if mine.q.zone then
+      local z = zoneStat(realm, mine.q.zone)
+      z.lastAt = now
+      if found > 0 then
+        z.empty = 0
+      else
+        z.empty = z.empty + 1
+        if z.empty >= M.EMPTY_SKIP then
+          z.skipUntil, z.empty = now + M.SKIP_SEC, 0
+        end
+      end
+    end
     if capped then
       if M.children(mine.q) then
         realm.splits[mine.q.key] = now

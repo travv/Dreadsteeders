@@ -91,7 +91,17 @@ function DS.cmd.debug()
   local leaves = DS.scan.leaves(realm, DS.db.settings, t)
   local labels = {}
   for i, q in ipairs(leaves) do labels[i] = q.label end
-  say("rotation: " .. table.concat(labels, ", "))
+  say("broad pass: " .. table.concat(labels, ", "))
+  local zones = DS.scan.zoneList(realm, t)
+  say(#zones .. " zones in the cycle: " .. table.concat(zones, ", "))
+  local skipped = {}
+  for name, z in pairs(realm.zones or {}) do
+    if z.skipUntil and z.skipUntil > t then skipped[#skipped + 1] = name .. " (" .. DS.store.ago(z.skipUntil - t) .. ")" end
+  end
+  table.sort(skipped)
+  if #skipped > 0 then say("skipped, empty lately: " .. table.concat(skipped, ", ")) end
+  local nextQ = DS.scan.peek(realm, DS.db.settings, t)
+  say("next: " .. nextQ.label)
   if DS.scan.lastText then say("last /who sent: " .. DS.scan.lastText) end
   local l = DS.scan.last
   if l then
@@ -106,17 +116,17 @@ function DS.cmd.debug()
 end
 
 local HELP = {
-  "/dread : open or close the list",
-  "/dread scan : scan once (same as clicking the button)",
-  "/dread stats : counts and baseline progress",
-  "/dread dismiss Name / undismiss Name : hide or restore one warlock",
-  "/dread watch N : lowest level watched, 57 to 59 (now %d)",
-  "/dread interval N : seconds between armings (30 or more, now %d)",
-  "/dread sound on|off : sound when a fresh 60 is found (now %s)",
-  "/dread button on|off : show or hide the scan button",
-  "/dread debug : rotation and the last scan's raw counts",
-  "/dread inject LEVEL Name : fake a sighting to test the list (/dread clearinjected removes them)",
-  "/dread reset confirm : wipe this realm's database",
+  "/ds : open or close the list",
+  "/ds scan : scan once (same as clicking the button)",
+  "/ds stats : counts and baseline progress",
+  "/ds dismiss Name / undismiss Name : hide or restore one warlock",
+  "/ds watch N : lowest level watched, 57 to 59 (now %d)",
+  "/ds interval N : seconds between armings (30 or more, now %d)",
+  "/ds sound on|off : sound when a fresh 60 is found (now %s)",
+  "/ds button on|off : show or hide the scan button",
+  "/ds debug : the scan cycle (zones too) and the last scan's raw counts",
+  "/ds inject LEVEL Name : fake a sighting to test the list (/ds clearinjected removes them)",
+  "/ds reset confirm : wipe this realm's database",
 }
 
 local function help()
@@ -164,7 +174,7 @@ local function slash(msg)
     DS.ui.refreshButton()
   elseif cmd == "inject" then
     local lvl, name = rest:match("^(%d+)%s+(.+)$")
-    if not lvl then say("usage: /dread inject LEVEL Name") return end
+    if not lvl then say("usage: /ds inject LEVEL Name") return end
     local rec, ev = DS.record({ name = name, level = tonumber(lvl), guild = "", zone = GetZoneText(), src = "inject" })
     if rec then rec.injected = true end
     say("injected " .. name .. " at " .. lvl .. " (" .. tostring(ev) .. ").")
@@ -177,7 +187,7 @@ local function slash(msg)
     DS.ui.render()
     DS.ui.refreshButton()
   elseif cmd == "reset" then
-    if rest ~= "confirm" then say("type /dread reset confirm to wipe " .. (GetRealmName() or "") .. ".") return end
+    if rest ~= "confirm" then say("type /ds reset confirm to wipe " .. (GetRealmName() or "") .. ".") return end
     DS.db.realms[GetRealmName() or "?"] = nil
     say("database wiped for this realm.")
     DS.ui.render()
@@ -187,8 +197,9 @@ local function slash(msg)
   end
 end
 
-SLASH_DREADSTEEDERS1 = "/dread"
-SLASH_DREADSTEEDERS2 = "/dreadsteeders"
+SLASH_DREADSTEEDERS1 = "/ds"
+SLASH_DREADSTEEDERS2 = "/dread"
+SLASH_DREADSTEEDERS3 = "/dreadsteeders"
 SlashCmdList.DREADSTEEDERS = slash
 
 BINDING_HEADER_DREADSTEEDERS = "Dreadsteeders"
@@ -219,7 +230,7 @@ function handlers.PLAYER_LOGIN()
   end)
   C_Timer.NewTicker(600, function() DS.store.maintain(DS.realm(), DS.db.settings, now()) end)
   local unseen = DS.store.unseen(realm)
-  if unseen > 0 then say(unseen .. " fresh 60s waiting. /dread to open the list.") end
+  if unseen > 0 then say(unseen .. " fresh 60s waiting. /ds to open the list.") end
   if aged + pruned > 0 then DS.ui.render() end
 end
 

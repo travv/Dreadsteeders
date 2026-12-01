@@ -7,7 +7,9 @@ It keeps a database of warlocks it has seen at level 59 (57 or 58 if you choose)
 ## How it works
 
 - **One /who per click.** The game only allows a /who from a real click or key press, so the addon never scans on its own. A timer arms the scan button every 60 seconds (it glows and says "Scan now"). Click it, or bind a key to it under Key Bindings > AddOns > Dreadsteeders. You can click any time for a manual pull.
-- **Rotation.** Each click asks for level 60 warlocks or level 59 warlocks, alternating (`/dread watch 57` widens it to 57-59 on a quieter realm). If a query returns the game's 50-player cap, later rounds split it into single levels, then into one query per race, so nobody is hidden behind the cap.
+- **Cycle.** Each click sends the next query in a cycle: first the broad pass (level 60, then level 59), then every high-level zone in turn, also at 60 and then 59 (`c-"Warlock" 60 z-"Burning Steppes"`). After the last zone it starts over. Zone queries find warlocks that the broad pass's 50-player cap hides.
+- **Zones.** The cycle starts from your faction's main cities plus the level 50-60 zones and dungeons. Any zone where scans see 59-60 warlocks joins it automatically. A zone that comes back empty twice in a row (at both 60 and 59) is skipped for 6 hours.
+- **The cap.** If a query still returns 50 players, later rounds split it by race. `/ds watch 57` widens the watch level to 57-59 on a quieter realm.
 - **Quiet.** Its own scans don't pop the Who window open or print to chat. If the Who window is already open, it won't scan, so your own results stay.
 - **Free sightings.** Warlocks you mouse over, target, see on nameplates, group with, or see online in your guild are recorded too, and so is any /who you type yourself.
 
@@ -27,7 +29,7 @@ The database is account-wide and kept per realm.
 
 ## Commands
 
-`/dread` opens the list. `/dread help` lists the rest: `scan`, `stats`, `watch 57|58|59`, `dismiss Name`, `undismiss Name`, `interval N`, `sound on|off`, `button on|off`, `debug`, `reset confirm`.
+`/ds` opens the list (`/dread` also works). `/ds help` lists the rest: `scan`, `stats`, `watch 57|58|59`, `dismiss Name`, `undismiss Name`, `interval N`, `sound on|off`, `button on|off`, `debug`, `reset confirm`.
 
 ## What it never does
 

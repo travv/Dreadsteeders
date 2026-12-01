@@ -231,7 +231,7 @@ do
     local _, s2 = scanReply({}, 0)
     if s2.text:find('r-"', 1, true) then raceSent = s2 end
     guard2 = guard2 + 1
-  until raceSent or guard2 > 10
+  until raceSent or guard2 > 100
   check(raceSent and (raceSent.text == 'c-"Warlock" 58 r-"Human"' or raceSent.text == 'c-"Warlock" 58 r-"Gnome"'),
     "race-split query adds r-\"Race\" to the text: " .. tostring(raceSent and raceSent.text))
 
@@ -400,6 +400,9 @@ end
 do
   local S, DS = boot(nil)
   login(S)
+  eq(SLASH_DREADSTEEDERS1, "/ds", "/ds is the slash command")
+  eq(SLASH_DREADSTEEDERS2, "/dread", "/dread still works")
+  eq(SLASH_DREADSTEEDERS3, "/dreadsteeders", "/dreadsteeders still works")
   SlashCmdList.DREADSTEEDERS("inject 59 Test Lock")
   SlashCmdList.DREADSTEEDERS("inject 60 Test Lock")
   local realm = DS.realm()
@@ -420,7 +423,7 @@ do
   SlashCmdList.DREADSTEEDERS("stats")
   check(S.printedText():find("1 tracked", 1, true), "stats")
   SlashCmdList.DREADSTEEDERS("debug")
-  check(S.printedText():find("rotation: level 60, level 59", 1, true), "debug shows the rotation")
+  check(S.printedText():find("broad pass: level 60, level 59", 1, true), "debug shows the rotation")
   SlashCmdList.DREADSTEEDERS("button off")
   eq(DreadsteedersScanButton:IsShown(), false, "button hidden")
   SlashCmdList.DREADSTEEDERS("button on")
@@ -494,6 +497,111 @@ do
   DS.store.observe(realm, DS.db.settings, { name = "Now 59", level = 59 }, S.now)
   eq(#DS.store.list(realm, "watching", DS.db.settings), 1, "watching tab hides levels under the watch level")
   eq(#DS.store.list(realm, "watching"), 2, "but the record is kept")
+end
+
+-- ================================================================ zone cycle
+do
+  local S, DS = boot(nil)
+  login(S)
+  local realm = DS.realm()
+  local function click(rows, total)
+    S.now = S.now + 6
+    S.runAfter()
+    SlashCmdList.DREADSTEEDERS("scan")
+    local text = S.whoSent[#S.whoSent].text
+    S.whoReply(rows or {}, total)
+    return text
+  end
+  local zones = DS.scan.zoneList(realm, S.now)
+  local has = {}
+  for _, z in ipairs(zones) do has[z] = true end
+  check(has["Ironforge"] and has["Stormwind City"], "own faction's cities in the cycle")
+  check(not has["Orgrimmar"], "other faction's cities left out")
+  check(has["Burning Steppes"] and has["Eastern Plaguelands"], "high-level zones seeded")
+  local sorted = true
+  for i = 2, #zones do if zones[i - 1] > zones[i] then sorted = false end end
+  check(sorted, "zones in name order")
+
+  -- broad pass, then each zone at 60 and at 59, then the broad pass again
+  local lock = { S.lock("Someone Here", 59) }
+  local want = { 'c-"Warlock" 60', 'c-"Warlock" 59' }
+  for _, z in ipairs(zones) do
+    want[#want + 1] = 'c-"Warlock" 60 z-"' .. z .. '"'
+    want[#want + 1] = 'c-"Warlock" 59 z-"' .. z .. '"'
+  end
+  want[#want + 1] = 'c-"Warlock" 60'
+  want[#want + 1] = 'c-"Warlock" 59'
+  local got = {}
+  for i = 1, #want do got[i] = click(lock) end
+  local same = true
+  for i = 1, #want do if got[i] ~= want[i] then same = false print("  step " .. i .. ": " .. tostring(got[i]) .. " vs " .. want[i]) end end
+  check(same, "cycle order: broad, then every zone at 60 and 59, then broad again")
+  check(DS.scan.last.q.zone == nil, "back on the broad pass")
+
+  -- the tooltip line describes the cycle
+  local _, n, nz = DS.scan.peek(realm, DS.db.settings, S.now)
+  eq(nz, #zones, "peek reports the zone count")
+  eq(n, 2 + 2 * #zones, "one cycle = broad pass + 2 per zone")
+end
+
+do
+  local S, DS = boot(nil)
+  login(S)
+  local realm = DS.realm()
+  local function click(rows, total)
+    S.now = S.now + 6
+    S.runAfter()
+    SlashCmdList.DREADSTEEDERS("scan")
+    local text = S.whoSent[#S.whoSent].text
+    S.whoReply(rows or {}, total)
+    return text
+  end
+  -- learning: 59-60 warlocks seen in a zone not on the seed list
+  local before = #DS.scan.zoneList(realm, S.now)
+  click({ S.lock("Isle Lock", 60, { area = "Forever Isle" }) })
+  eq(#DS.scan.zoneList(realm, S.now), before, "one sighting is not enough to learn a zone")
+  click({ S.lock("Isle Lock Two", 59, { area = "Forever Isle" }) })
+  local learned = false
+  for _, z in ipairs(DS.scan.zoneList(realm, S.now)) do if z == "Forever Isle" then learned = true end end
+  check(learned, "a zone with 2 sightings joins the cycle")
+
+  -- empty zones get skipped for a while
+  local first = DS.scan.zoneList(realm, S.now)[1]
+  eq(first, "Azshara", "first zone by name")
+  eq(click(), 'c-"Warlock" 60 z-"Azshara"', "zone stage starts")
+  eq(click(), 'c-"Warlock" 59 z-"Azshara"', "same zone at 59")
+  eq(realm.zones["Azshara"].empty, 2, "two empty zone replies counted")
+  -- walk back around to Azshara and keep it empty
+  local guard = 0
+  repeat
+    local t = click({ S.lock("Busy Lock", 60, { area = "Felwood" }) })
+    guard = guard + 1
+  until t == 'c-"Warlock" 59' or guard > 100
+  local t1 = click()
+  eq(t1, 'c-"Warlock" 60 z-"Azshara"', "Azshara again next cycle")
+  click()
+  check(realm.zones["Azshara"].skipUntil ~= nil, "4 empty replies in a row skip the zone")
+  local inCycle = false
+  for _, z in ipairs(DS.scan.zoneList(realm, S.now)) do if z == "Azshara" then inCycle = true end end
+  check(not inCycle, "skipped zone left the cycle")
+  SlashCmdList.DREADSTEEDERS("debug")
+  check(S.printedText():find("skipped, empty lately: Azshara", 1, true), "debug lists skipped zones")
+  eq(click(), 'c-"Warlock" 60 z-"Blackrock Depths"', "cycle carries on with the next zone by name")
+  inCycle = false
+  for _, z in ipairs(DS.scan.zoneList(realm, S.now + 7 * HOUR)) do if z == "Azshara" then inCycle = true end end
+  check(inCycle, "skipped zone comes back after 6h")
+  check((realm.zones["Felwood"].empty or 0) == 0, "a zone with warlocks is never counted empty")
+
+  -- a capped zone query splits by race within the zone
+  local fifty = {}
+  for i = 1, 50 do fifty[i] = S.lock("City Lock " .. i, 60, { area = "Blackrock Depths" }) end
+  eq(click(), 'c-"Warlock" 59 z-"Blackrock Depths"', "59 in the zone")
+  local q = DS.scan.query(60, 60, nil, "Ironforge")
+  DS.scan.pending = { q = q, sentAt = S.now, tok = 999 }
+  S.whoReply(fifty, 80)
+  local kids = DS.scan.leaves(realm, DS.db.settings, S.now, "Ironforge")
+  eq(kids[1].key, "60/r1/zIronforge", "capped zone query splits by race in the zone")
+  eq(DS.scan.whoText(kids[1]), 'c-"Warlock" 60 r-"Human" z-"Ironforge"', "race + zone text")
 end
 
 print(string.format("%d passed, %d failed", passed, failures))
