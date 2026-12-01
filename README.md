@@ -1,0 +1,38 @@
+# Dreadsteeders
+
+A WoW: Forever addon that finds warlocks who just reached level 60.
+
+It keeps a database of warlocks it has seen at levels 57-59 and flags them when a later sighting shows them at 60. That gives you a list of fresh 60 warlocks with a time window for when each one dinged ("between 2h and 5m ago").
+
+## How it works
+
+- **One /who per click.** The game only allows a /who from a real click or key press, so the addon never scans on its own. A timer arms the scan button every 60 seconds (it glows and says "Scan now"). Click it, or bind a key to it under Key Bindings > AddOns > Dreadsteeders. You can click any time for a manual pull.
+- **Rotation.** Each click asks for level 60 warlocks or 57-59 warlocks, alternating. If a query returns the game's 50-player cap, later rounds split it into single levels, then into one query per race, so nobody is hidden behind the cap.
+- **Quiet.** Its own scans don't pop the Who window open or print to chat. If the Who window is already open, it won't scan, so your own results stay.
+- **Free sightings.** Warlocks you mouse over, target, see on nameplates, group with, or see online in your guild are recorded too, and so is any /who you type yourself.
+
+## What the list shows
+
+| Tab | Who |
+|---|---|
+| Fresh 60s | Seen at 57-59, then seen at 60 (best). Also warlocks first seen at 60 once the database is established, shown grayed as less certain. |
+| Watching 57-59 | The feed. Each one moves to Fresh 60s when seen at 60. |
+| All 60s | Every level 60 warlock in the database. |
+
+Left-click a row to put `/who Name` in your chat box. Right-click to dismiss someone.
+
+For the first 6 hours of scanning, a warlock first seen at 60 is treated as "already 60", because the database has no history yet. After that, a warlock first seen at 60 counts as probably new. Fresh entries age out after 7 days.
+
+The database is account-wide and kept per realm.
+
+## Commands
+
+`/dread` opens the list. `/dread help` lists the rest: `scan`, `stats`, `dismiss Name`, `undismiss Name`, `interval N`, `sound on|off`, `button on|off`, `debug`, `reset confirm`.
+
+## What it never does
+
+It sends nothing except the /who you click for. No chat messages, whispers, invites or automated input.
+
+## Install
+
+Download the zip from Releases, extract the `Dreadsteeders` folder into your Forever client's `Interface/AddOns/` folder, then fully restart the game.
