@@ -4,7 +4,7 @@
 -- can be two words ("First Last"), so a key is never split on spaces.
 --
 -- status:
---   watching   seen at 57-59 (the feed)
+--   watching   seen below 60, at watchMin or above (the feed)
 --   fresh      seen below 60, later seen at 60. Ding window = (lastSubAt, first60At]
 --   new60      first ever sighting is at 60, after the baseline period (may have leveled offline)
 --   baseline   first ever sighting is at 60 while the database was still filling up
@@ -20,7 +20,7 @@ M.COVER_GAP_SEC = 600             -- a gap longer than this between scans does n
 
 M.DEFAULTS = {
   interval = 60,          -- seconds between armings
-  watchMin = 57,          -- lowest level tracked
+  watchMin = 59,          -- lowest level tracked (57 or 58 on a quiet realm)
   freshDays = 7,          -- fresh / new60 age out to old60 after this
   baselineHours = 6,      -- hours of scan coverage before a first sighting at 60 counts as new60
   sound = false,
@@ -150,12 +150,14 @@ local SORTS = {
   all60 = function(a, b) return (a.first60At or 0) > (b.first60At or 0) end,
 }
 
-function M.list(realm, which)
+-- settings is optional; with it, the watching list hides levels below the current watch level.
+function M.list(realm, which, settings)
   local out = {}
+  local watchMin = settings and settings.watchMin or 0
   for _, rec in pairs(realm.locks) do
     local s = rec.status
     if which == "fresh" and freshish(s)
-      or which == "watching" and s == "watching"
+      or which == "watching" and s == "watching" and (rec.level or 0) >= watchMin
       or which == "all60" and (rec.level or 0) >= M.MAX and s ~= "dismissed" then
       out[#out + 1] = rec
     end

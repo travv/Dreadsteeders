@@ -7,11 +7,11 @@ local LOCK = "|cff9482c9"           -- warlock class color
 local ROWS = 14
 local TABS = {
   { key = "fresh", label = "Fresh 60s",
-    tip = "Warlocks who reached 60 recently. Best ones first: seen at 57-59, then seen again at 60.",
-    empty = "No fresh 60s yet.\n\nWhen a warlock seen at 57-59 shows up at 60 on a later scan, they land here." },
-  { key = "watching", label = "Watching 57-59",
-    tip = "Warlocks at 57-59. Each one moves to Fresh 60s when a scan sees them at 60.",
-    empty = "No warlocks at 57-59 seen yet.\n\nClick Scan (or bind a key to it) to start filling this list." },
+    tip = "Warlocks who reached 60 recently. Best ones first: seen at %s, then seen again at 60.",
+    empty = "No fresh 60s yet.\n\nWhen a warlock seen at %s shows up at 60 on a later scan, they land here." },
+  { key = "watching", label = "Watching %s",
+    tip = "Warlocks at %s. Each one moves to Fresh 60s when a scan sees them at 60. Change the level with /dread watch 57, 58 or 59.",
+    empty = "No warlocks at %s seen yet.\n\nClick Scan (or bind a key to it) to start filling this list." },
   { key = "all60", label = "All 60s",
     tip = "Every level 60 warlock in the database, including ones that were already 60 when first seen.",
     empty = "No level 60 warlocks seen yet." },
@@ -29,6 +29,15 @@ local COLS = {
 M.COLS = COLS
 
 local function now() return GetServerTime() end
+
+-- "59" or "57-59", from the watch level setting.
+function M.watchRange()
+  local lo = math.min(DS.db.settings.watchMin or 59, 59)
+  return lo == 59 and "59" or (lo .. "-59")
+end
+
+local function fill(text) return (text:gsub("%%s", M.watchRange())) end
+M.fill = fill
 
 local function tooltip(owner, title, lines)
   GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
@@ -99,7 +108,7 @@ function M.buttonTooltip(owner)
   local realm, cfg, t = DS.realm(), DS.db.settings, now()
   local q, n = DS.scan.peek(realm, cfg, t)
   local lines = {
-    "Left-click: scan once (one /who for level 57-60 warlocks).",
+    "Left-click: scan once (one /who for warlocks at " .. M.watchRange() .. " or 60).",
     "Right-click: open the list.  Shift-drag: move this button.",
     "Bind a key to it under Key Bindings > AddOns > Dreadsteeders.",
     " ",
@@ -232,7 +241,7 @@ function M.buildFrame()
   for i, t in ipairs(TABS) do
     local tab = CreateFrame("Button", "DreadsteedersFrameTab" .. i, f, "PanelTabButtonTemplate")
     tab:SetID(i)
-    tab:SetText(t.label)
+    tab:SetText(fill(t.label))
     if i == 1 then
       tab:SetPoint("TOPLEFT", f, "BOTTOMLEFT", 12, 2)
     else
@@ -240,7 +249,7 @@ function M.buildFrame()
     end
     if type(PanelTemplates_TabResize) == "function" then PanelTemplates_TabResize(tab, 0) end
     tab:SetScript("OnClick", function() M.selectTab(i) end)
-    tab:SetScript("OnEnter", function(self) tooltip(self, t.label, { t.tip }) end)
+    tab:SetScript("OnEnter", function(self) tooltip(self, fill(t.label), { fill(t.tip) }) end)
     tab:SetScript("OnLeave", hideTip)
     f.Tabs[i] = tab
   end
@@ -250,6 +259,17 @@ function M.buildFrame()
   f:SetScript("OnShow", function() M.render() end)
   M.frame = f
   return f
+end
+
+-- Tab text follows the watch level setting.
+function M.relabel()
+  local f = M.frame
+  if not f then return end
+  for i, t in ipairs(TABS) do
+    f.Tabs[i]:SetText(fill(t.label))
+    if type(PanelTemplates_TabResize) == "function" then PanelTemplates_TabResize(f.Tabs[i], 0) end
+  end
+  M.render()
 end
 
 function M.selectTab(i)
@@ -281,7 +301,7 @@ function M.render()
   if not f or not f:IsShown() then return end
   local realm, t = DS.realm(), now()
   local tab = TABS[f.tab]
-  local list = DS.store.list(realm, tab.key)
+  local list = DS.store.list(realm, tab.key, DS.db.settings)
   local maxOff = math.max(0, #list - ROWS)
   if f.offset > maxOff then f.offset = maxOff end
   for r = 1, ROWS do
@@ -297,7 +317,7 @@ function M.render()
       row:Hide()
     end
   end
-  f.empty:SetText(#list == 0 and tab.empty or "")
+  f.empty:SetText(#list == 0 and fill(tab.empty) or "")
   if tab.key == "fresh" then
     DS.store.markSeen(realm)
     M.refreshButton()

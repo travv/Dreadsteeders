@@ -131,9 +131,8 @@ do
   b:GetScript("OnClick")(b, "LeftButton", false)
   eq(#S.whoSent, 1, "click sends one /who")
   local sent = S.whoSent[1]
-  eq(sent.text, "60", "first query is level 60")
-  eq(sent.filters.classIDs[1], 9, "class filter = warlock")
-  eq(#sent.filters.raceIDs, 0, "no race filter yet")
+  eq(sent.text, 'c-"Warlock" 60', "first query is warlocks at 60, as typed /who text")
+  eq(sent.filters, nil, "no structured filters (on Forever they EXCLUDE classes)")
   eq(S.whoToUi, true, "results routed to the UI event, not chat")
   eq(b:GetText(), "Scanning...", "button shows the scan in flight")
 
@@ -170,7 +169,7 @@ do
   b:GetScript("OnClick")(b, "LeftButton", false)
   eq(#S.whoSent, 1, "key-up ignored when bindings act on key down")
   b:GetScript("OnClick")(b, "LeftButton", true)
-  eq(S.whoSent[2].text, "57-59", "second query is 57-59")
+  eq(S.whoSent[2].text, 'c-"Warlock" 59', "second query is 59 (the default watch level)")
   S.shift = true
   S.now = S.now + 10
   S.runAfter()
@@ -184,6 +183,7 @@ end
 do
   local S, DS = boot(nil)
   login(S)
+  SlashCmdList.DREADSTEEDERS("watch 57")
   local realm = DS.realm()
   local function scanReply(rows, total)
     S.now = S.now + 6
@@ -195,8 +195,8 @@ do
   end
   local fifty = {}
   for i = 1, 50 do fifty[i] = S.lock("Lock " .. i, 58) end
-  eq(scanReply({}, 0), "60", "rotation starts at 60")
-  eq(scanReply(fifty, 73), "57-59", "then 57-59, capped at 50 of 73")
+  eq(scanReply({}, 0), 'c-"Warlock" 60', "rotation starts at 60")
+  eq(scanReply(fifty, 73), 'c-"Warlock" 57-59', "then 57-59, capped at 50 of 73")
   check(DS.scan.last.capped and DS.scan.last.split, "cap noticed and split")
   local leaves = DS.scan.leaves(realm, DS.db.settings, S.now)
   local labels = {}
@@ -210,9 +210,9 @@ do
     S.runAfter()
     SlashCmdList.DREADSTEEDERS("scan")
     local text = S.whoSent[#S.whoSent].text
-    if text == "58" then S.whoReply(fifty, 61) else S.whoReply({}, 0) end
+    if text == 'c-"Warlock" 58' then S.whoReply(fifty, 61) else S.whoReply({}, 0) end
     guard = guard + 1
-  until text == "58" or guard > 10
+  until text == 'c-"Warlock" 58' or guard > 10
   check(guard <= 4, "58 comes up within one rotation")
   leaves = DS.scan.leaves(realm, DS.db.settings, S.now)
   labels = {}
@@ -229,10 +229,11 @@ do
   local guard2, raceSent = 0, nil
   repeat
     local _, s2 = scanReply({}, 0)
-    if s2.filters.raceIDs[1] then raceSent = s2 end
+    if s2.text:find('r-"', 1, true) then raceSent = s2 end
     guard2 = guard2 + 1
   until raceSent or guard2 > 10
-  check(raceSent and raceSent.text == "58", "race-split query sends the level with a race filter")
+  check(raceSent and (raceSent.text == 'c-"Warlock" 58 r-"Human"' or raceSent.text == 'c-"Warlock" 58 r-"Gnome"'),
+    "race-split query adds r-\"Race\" to the text: " .. tostring(raceSent and raceSent.text))
 
   -- splits expire and the parent query comes back
   leaves = DS.scan.leaves(realm, DS.db.settings, S.now + 7 * HOUR)
@@ -276,7 +277,7 @@ do
   eq(DS.scan.pending, nil, "a foreign /who cancels our pending scan")
   eq(who:IsEventRegistered("WHO_LIST_UPDATE"), true, "and gives the window back at once")
   local scansBefore = DS.realm().meta.scans
-  S.whoReply({ S.lock("Typed Lock", 58) })
+  S.whoReply({ S.lock("Typed Lock", 59) })
   check(DS.realm().locks["Typed Lock"] ~= nil, "their results are ingested")
   eq(DS.realm().locks["Typed Lock"].src, "who", "marked as from a typed /who")
   eq(DS.realm().meta.scans, scansBefore, "not counted as our scan")
@@ -332,7 +333,13 @@ do
 
   -- tabs
   DS.ui.selectTab(2)
-  check(f.empty:GetText():find("57-59", 1, true), "watching tab empty state")
+  check(f.empty:GetText():find("No warlocks at 59 seen yet", 1, true), "watching tab empty state follows the watch level")
+  eq(f.Tabs[2]:GetText(), "Watching 59", "tab label follows the watch level")
+  SlashCmdList.DREADSTEEDERS("watch 58")
+  eq(f.Tabs[2]:GetText(), "Watching 58-59", "tab relabels on /dread watch")
+  SlashCmdList.DREADSTEEDERS("watch 50")
+  eq(DS.db.settings.watchMin, 58, "watch outside 57-59 refused")
+  SlashCmdList.DREADSTEEDERS("watch 59")
   f.Tabs[3]:GetScript("OnClick")()
   eq(f.tab, 3, "tab click selects")
   check(f.footer:GetText():find("warlocks tracked", 1, true), "footer counts")
@@ -357,13 +364,13 @@ do
   S.units.target = { name = "A Rogue", class = "ROGUE", level = 60, faction = "Alliance" }
   S.fire("PLAYER_TARGET_CHANGED")
   eq(realm.locks["A Rogue"], nil, "other class ignored")
-  S.units.nameplate3 = { name = "Plate Lock", realm = "OtherRealm", class = "WARLOCK", level = 58, faction = "Alliance" }
+  S.units.nameplate3 = { name = "Plate Lock", realm = "OtherRealm", class = "WARLOCK", level = 59, faction = "Alliance" }
   S.fire("NAME_PLATE_UNIT_ADDED", "nameplate3")
   check(realm.locks["Plate Lock-OtherRealm"] ~= nil, "nameplate warlock recorded with realm")
   S.units.target = { name = "Skull Lock", class = "WARLOCK", level = -1, faction = "Alliance" }
   S.fire("PLAYER_TARGET_CHANGED")
   eq(realm.locks["Skull Lock"], nil, "unknown (skull) level ignored")
-  S.units.party1 = { name = "Party Lock", class = "WARLOCK", level = 57, faction = "Alliance" }
+  S.units.party1 = { name = "Party Lock", class = "WARLOCK", level = 59, faction = "Alliance" }
   S.group = { n = 2, raid = false }
   S.fire("GROUP_ROSTER_UPDATE")
   check(realm.locks["Party Lock"] ~= nil, "party warlock recorded")
@@ -393,7 +400,7 @@ end
 do
   local S, DS = boot(nil)
   login(S)
-  SlashCmdList.DREADSTEEDERS("inject 58 Test Lock")
+  SlashCmdList.DREADSTEEDERS("inject 59 Test Lock")
   SlashCmdList.DREADSTEEDERS("inject 60 Test Lock")
   local realm = DS.realm()
   eq(realm.locks["Test Lock"].status, "fresh", "inject drives a fake ding")
@@ -413,7 +420,7 @@ do
   SlashCmdList.DREADSTEEDERS("stats")
   check(S.printedText():find("1 tracked", 1, true), "stats")
   SlashCmdList.DREADSTEEDERS("debug")
-  check(S.printedText():find("rotation: level 60, level 57-59", 1, true), "debug shows the rotation")
+  check(S.printedText():find("rotation: level 60, level 59", 1, true), "debug shows the rotation")
   SlashCmdList.DREADSTEEDERS("button off")
   eq(DreadsteedersScanButton:IsShown(), false, "button hidden")
   SlashCmdList.DREADSTEEDERS("button on")
@@ -441,6 +448,52 @@ do
   eq(DS3.db.settings.interval, 45, "kept setting")
   eq(DS3.db.settings.freshDays, 7, "missing default filled")
   check(type(DS3.db.ui.button) == "table", "ui table filled")
+end
+
+
+-- ================================================================ end to end against a simulated server
+-- The stub server applies Forever's real filter semantics: SendWho's classIDs / raceIDs are an
+-- EXCLUDE list. v0.1.0 sent classIDs = {9} and got everyone but warlocks; this catches that.
+do
+  local S, DS = boot(nil)
+  login(S)
+  S.population = {
+    S.lock("Rando Lock", 59, { fullGuildName = "" }),
+    S.lock("Other Lock", 60),
+    S.lock("Low Lock", 57),
+    S.lock("Some Mage", 59, { filename = "MAGE", classStr = "Mage" }),
+    S.lock("Gnomish Lock", 59, { raceStr = "Gnome" }),
+  }
+  SlashCmdList.DREADSTEEDERS("scan")
+  S.serve()
+  S.now = S.now + 61
+  S.runAfter()
+  SlashCmdList.DREADSTEEDERS("scan")
+  S.serve()
+  local realm = DS.realm()
+  check(realm.locks["Rando Lock"] ~= nil, "a random 59 warlock is found by our own scan")
+  check(realm.locks["Gnomish Lock"] ~= nil, "every race found")
+  check(realm.locks["Other Lock"] ~= nil, "the 60 found")
+  eq(realm.locks["Low Lock"], nil, "57 is below the default watch level")
+  eq(realm.locks["Some Mage"], nil, "mages not recorded")
+  eq(DS.scan.last.other, 0, "the server only returned warlocks")
+  eq(realm.locks["Rando Lock"].src, "scan", "source = our scan")
+end
+
+-- ================================================================ saved watch level migrates
+do
+  local S, DS = boot({ settings = { watchMin = 57, interval = 60 } })
+  login(S)
+  eq(DS.db.settings.watchMin, 59, "v0.1.0 default 57 moves to 59")
+  eq(DS.db.version, 2, "db version 2")
+  local S2, DS2 = boot({ version = 2, settings = { watchMin = 57 } })
+  login(S2)
+  eq(DS2.db.settings.watchMin, 57, "a 57 chosen after v0.2.0 is kept")
+  local realm = DS.realm()
+  DS.store.observe(realm, { watchMin = 57 }, { name = "Old 57", level = 57 }, S.now)
+  DS.store.observe(realm, DS.db.settings, { name = "Now 59", level = 59 }, S.now)
+  eq(#DS.store.list(realm, "watching", DS.db.settings), 1, "watching tab hides levels under the watch level")
+  eq(#DS.store.list(realm, "watching"), 2, "but the record is kept")
 end
 
 print(string.format("%d passed, %d failed", passed, failures))

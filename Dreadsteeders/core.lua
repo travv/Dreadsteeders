@@ -13,8 +13,10 @@ local function now() return GetServerTime() end
 local function initDB()
   local db = DreadsteedersDB
   if type(db) ~= "table" then db = {} end
-  db.version = 1
   db.settings = type(db.settings) == "table" and db.settings or {}
+  -- v2: the watch level default moved from 57 to 59 (busy realm). Old saves stored 57 as a default.
+  if (db.version or 1) < 2 and db.settings.watchMin == 57 then db.settings.watchMin = 59 end
+  db.version = 2
   for k, v in pairs(DS.store.DEFAULTS) do
     if db.settings[k] == nil then db.settings[k] = v end
   end
@@ -77,7 +79,7 @@ function DS.cmd.stats()
   local realm = DS.realm()
   local c = DS.store.counts(realm)
   local m = realm.meta
-  say(string.format("%d tracked: %d watching 57-59, %d fresh, %d new at 60, %d already 60, %d older, %d dismissed.",
+  say(string.format("%d tracked: %d watching " .. DS.ui.watchRange() .. ", %d fresh, %d new at 60, %d already 60, %d older, %d dismissed.",
     c.total, c.watching, c.fresh, c.new60, c.baseline, c.old60, c.dismissed))
   say(string.format("%d scans, %.1f h watched (baseline %d h%s), %d cap hits, %d timeouts.",
     m.scans, m.coverageSec / 3600, DS.db.settings.baselineHours,
@@ -90,6 +92,7 @@ function DS.cmd.debug()
   local labels = {}
   for i, q in ipairs(leaves) do labels[i] = q.label end
   say("rotation: " .. table.concat(labels, ", "))
+  if DS.scan.lastText then say("last /who sent: " .. DS.scan.lastText) end
   local l = DS.scan.last
   if l then
     say(string.format("last: %s, %d rows of %d total, %d warlocks, %d other classes, %s ago%s%s",
@@ -107,6 +110,7 @@ local HELP = {
   "/dread scan : scan once (same as clicking the button)",
   "/dread stats : counts and baseline progress",
   "/dread dismiss Name / undismiss Name : hide or restore one warlock",
+  "/dread watch N : lowest level watched, 57 to 59 (now %d)",
   "/dread interval N : seconds between armings (30 or more, now %d)",
   "/dread sound on|off : sound when a fresh 60 is found (now %s)",
   "/dread button on|off : show or hide the scan button",
@@ -117,7 +121,11 @@ local HELP = {
 
 local function help()
   for _, line in ipairs(HELP) do
-    say(line:format(DS.db.settings.interval, DS.db.settings.sound and "on" or "off"))
+    local cfg = DS.db.settings
+    if line:find("watch N", 1, true) then say(line:format(cfg.watchMin))
+    elseif line:find("interval N", 1, true) then say(line:format(cfg.interval))
+    elseif line:find("sound on", 1, true) then say(line:format(cfg.sound and "on" or "off"))
+    else say(line) end
   end
 end
 
@@ -137,6 +145,12 @@ local function slash(msg)
     say(ok and (key .. (cmd == "dismiss" and " dismissed." or " restored.")) or (key .. " was not dismissed."))
     DS.ui.render()
     DS.ui.refreshButton()
+  elseif cmd == "watch" then
+    local n = tonumber(rest)
+    if not n or n < 57 or n > 59 then say("watch level must be 57, 58 or 59 (now " .. DS.db.settings.watchMin .. ").") return end
+    DS.db.settings.watchMin = math.floor(n)
+    say("watching warlocks at " .. DS.ui.watchRange() .. " (and 60).")
+    DS.ui.relabel()
   elseif cmd == "interval" then
     local n = tonumber(rest)
     if not n or n < 30 then say("interval must be 30 seconds or more.") return end

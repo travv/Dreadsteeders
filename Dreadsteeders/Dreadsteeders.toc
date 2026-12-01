@@ -2,7 +2,7 @@
 ## Title: Dreadsteeders
 ## Notes: Finds warlocks who just reached level 60: tracks 57-59 warlocks from /who and flags them when they show up at 60.
 ## Author: travv
-## Version: 0.1.0
+## Version: 0.2.0
 ## SavedVariables: DreadsteedersDB
 
 db.lua

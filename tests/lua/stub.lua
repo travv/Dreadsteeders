@@ -183,6 +183,35 @@ function S.loadWhoWindow()
   return f
 end
 
+-- A simulated server. Answers the last SendWho from S.population the way Forever does:
+-- text tokens c-"Class", r-"Race", a level or level range, and the structured filters table's
+-- classIDs / raceIDs as EXCLUDE lists (that is how Blizzard's own Who window uses them).
+local CLASS_IDS = { WARLOCK = 9, MAGE = 8, WARRIOR = 1 }
+local RACE_IDS = { Human = 1, Gnome = 7 }
+function S.serve()
+  local q = S.whoSent[#S.whoSent]
+  local text = q.text
+  local class = text:match('c%-"([^"]+)"')
+  local race = text:match('r%-"([^"]+)"')
+  local stripped = text:gsub('%a%-"[^"]*"', "")
+  local lo, hi = stripped:match("(%d+)%-(%d+)")
+  if not lo then lo = stripped:match("(%d+)") hi = lo end
+  lo, hi = tonumber(lo), tonumber(hi)
+  local exClass, exRace = {}, {}
+  for _, id in ipairs(q.filters and q.filters.classIDs or {}) do exClass[id] = true end
+  for _, id in ipairs(q.filters and q.filters.raceIDs or {}) do exRace[id] = true end
+  local rows = {}
+  for _, p in ipairs(S.population or {}) do
+    local ok = (not class or p.classStr == class) and (not race or p.raceStr == race)
+      and (not lo or (p.level >= lo and p.level <= hi))
+      and not exClass[CLASS_IDS[p.filename] or 0] and not exRace[RACE_IDS[p.raceStr] or 0]
+    if ok then rows[#rows + 1] = p end
+  end
+  local total = #rows
+  while #rows > 50 do table.remove(rows) end
+  S.whoReply(rows, total)
+end
+
 -- Fire an event at every frame that registered it.
 function S.fire(event, ...)
   for _, f in ipairs(S.frames) do

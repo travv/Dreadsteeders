@@ -124,6 +124,9 @@ class ApiContract(unittest.TestCase):
         self.assertIn("MAX_WHOS_FROM_SERVER = 50", who)
         self.assertIn('self:RegisterEvent("WHO_LIST_UPDATE")', who)
         self.assertIn("ShowUIPanel(LFGParentFrame)", who, "the Who window pops itself open on results")
+        # The structured filters are an EXCLUDE list: the Who window sends the UNchecked classes.
+        self.assertIn("return not LFGWhoListFilterUtil.classesFiltered[classID];", who)
+        self.assertIn("for classID in pairs(LFGWhoListFilterUtil.classesFiltered) do", who)
         enum = (CACHE / "LuaEnum.lua.txt").read_text()
         self.assertRegex(enum, r"SocialWhoOrigin = \{[^}]*Social = 1")
 
@@ -153,6 +156,8 @@ class RedLines(unittest.TestCase):
         self.assertEqual({k: v for k, v in hits.items() if v}, {"scan.lua": 1})
         fire = function_bodies(code_of(ADDON / "scan.lua"))["M.fire"]
         self.assertIn("SendWho(", fire, "the one SendWho lives in M.fire")
+        call = re.search(r"SendWho\(([^)]*)\)", fire).group(1)
+        self.assertEqual(call.count(","), 1, "SendWho(text, origin) only: its filters table EXCLUDES classes on Forever")
 
     def test_fire_only_from_hardware_paths(self):
         """scan.fire runs only from DS.cmd.scan; DS.cmd.scan only from OnClick handlers and the slash command."""

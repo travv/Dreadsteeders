@@ -2,12 +2,12 @@
 
 A WoW: Forever addon that finds warlocks who just reached level 60.
 
-It keeps a database of warlocks it has seen at levels 57-59 and flags them when a later sighting shows them at 60. That gives you a list of fresh 60 warlocks with a time window for when each one dinged ("between 2h and 5m ago").
+It keeps a database of warlocks it has seen at level 59 (57 or 58 if you choose) and flags them when a later sighting shows them at 60. That gives you a list of fresh 60 warlocks with a time window for when each one dinged ("between 2h and 5m ago").
 
 ## How it works
 
 - **One /who per click.** The game only allows a /who from a real click or key press, so the addon never scans on its own. A timer arms the scan button every 60 seconds (it glows and says "Scan now"). Click it, or bind a key to it under Key Bindings > AddOns > Dreadsteeders. You can click any time for a manual pull.
-- **Rotation.** Each click asks for level 60 warlocks or 57-59 warlocks, alternating. If a query returns the game's 50-player cap, later rounds split it into single levels, then into one query per race, so nobody is hidden behind the cap.
+- **Rotation.** Each click asks for level 60 warlocks or level 59 warlocks, alternating (`/dread watch 57` widens it to 57-59 on a quieter realm). If a query returns the game's 50-player cap, later rounds split it into single levels, then into one query per race, so nobody is hidden behind the cap.
 - **Quiet.** Its own scans don't pop the Who window open or print to chat. If the Who window is already open, it won't scan, so your own results stay.
 - **Free sightings.** Warlocks you mouse over, target, see on nameplates, group with, or see online in your guild are recorded too, and so is any /who you type yourself.
 
@@ -15,8 +15,8 @@ It keeps a database of warlocks it has seen at levels 57-59 and flags them when 
 
 | Tab | Who |
 |---|---|
-| Fresh 60s | Seen at 57-59, then seen at 60 (best). Also warlocks first seen at 60 once the database is established, shown grayed as less certain. |
-| Watching 57-59 | The feed. Each one moves to Fresh 60s when seen at 60. |
+| Fresh 60s | Seen at 59, then seen at 60 (best). Also warlocks first seen at 60 once the database is established, shown grayed as less certain. |
+| Watching 59 | The feed. Each one moves to Fresh 60s when seen at 60. |
 | All 60s | Every level 60 warlock in the database. |
 
 Left-click a row to put `/who Name` in your chat box. Right-click to dismiss someone.
@@ -27,7 +27,7 @@ The database is account-wide and kept per realm.
 
 ## Commands
 
-`/dread` opens the list. `/dread help` lists the rest: `scan`, `stats`, `dismiss Name`, `undismiss Name`, `interval N`, `sound on|off`, `button on|off`, `debug`, `reset confirm`.
+`/dread` opens the list. `/dread help` lists the rest: `scan`, `stats`, `watch 57|58|59`, `dismiss Name`, `undismiss Name`, `interval N`, `sound on|off`, `button on|off`, `debug`, `reset confirm`.
 
 ## What it never does
 

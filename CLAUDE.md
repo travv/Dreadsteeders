@@ -1,6 +1,6 @@
 # Dreadsteeders
 
-A WoW: Forever addon that finds warlocks who just reached level 60. It keeps a saved database of warlocks seen at 57-59 (from /who scans and from units you see) and flags them when a later sighting shows them at 60. Public repo, github.com/travv/Dreadsteeders.
+A WoW: Forever addon that finds warlocks who just reached level 60. It keeps a saved database of warlocks seen at 59 (watch level setting, 57-59; from /who scans and from units you see) and flags them when a later sighting shows them at 60. Public repo, github.com/travv/Dreadsteeders.
 
 ## Red lines
 - Read-only. The only thing the addon sends is a /who, and only from a hardware event: the scan button's OnClick (mouse or the CLICK key binding) or the typed `/dread scan`. `C_FriendList.SendWho` is `HasRestrictions` on Forever, so a timer cannot send it anyway; the 60s ticker only ARMS the next scan.
@@ -11,7 +11,7 @@ A WoW: Forever addon that finds warlocks who just reached level 60. It keeps a s
 
 ## Forever facts (checked against Blizzard's Forever source in tests/fixtures/forever_api/)
 - Modern API, `## Interface: 16001`. Check every new name against `tests/fixtures/forever_api/` (ApiContract does this).
-- `SendWho(text, origin, { classIDs, raceIDs, uiMapIDs })`. The class filter is structured (Warlock classID, resolved via `GetClassInfo`), so no locale text like `c-"Warlock"`.
+- **Send plain /who text only: `SendWho('c-"Warlock" 59 r-"Human"', origin)`.** The optional `{ classIDs, raceIDs }` filters table is an EXCLUDE list on Forever (Blizzard's Who window sends the UNchecked classes). v0.1.0 sent `classIDs = {9}` and got everyone but warlocks. The class name comes from `GetClassInfo` and the tags from `WHO_TAG_CLASS` / `WHO_TAG_RACE`, so it works on any locale. Tests enforce two arguments, and the stub server applies the exclude semantics.
 - `GetNumWhoResults()` returns `numWhos, totalCount`; `totalCount > numWhos` means the 50 cap was hit. Capped queries split: range -> single levels -> one per race.
 - The Who list on Forever is `LFGWhoListFrame` (tab 3 of the vanilla-style LFG window, load-on-demand). It calls `ShowUIPanel` on every `WHO_LIST_UPDATE`, so our own query unregisters it and re-registers on the next frame (or on timeout, or when someone else sends a /who).
 - Forever names can be two words ("First Last"). Never split names on spaces. Own-realm suffix is stripped, other realms keep theirs.

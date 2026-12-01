@@ -6,6 +6,11 @@
 --
 -- Each click sends one query from a rotation. A query that hits the 50-result cap is split on
 -- later rounds: a level range into single levels, a single level into one query per race.
+--
+-- Queries are plain /who text (c-"Warlock" 59 r-"Human"), the same thing a player types.
+-- Do NOT use SendWho's structured filters table: on Forever its classIDs / raceIDs are an
+-- EXCLUDE list (Blizzard's Who window sends the UNchecked classes). v0.1.0 sent classIDs = {9}
+-- and got back everyone except warlocks.
 local _, DS = ...
 local M = {}
 DS.scan = M
@@ -78,8 +83,17 @@ local function query(lo, hi, race)
 end
 M.query = query
 
+-- The text sent to the server for a query.
+function M.whoText(q)
+  local classTag = WHO_TAG_CLASS or "c-"
+  local raceTag = WHO_TAG_RACE or "r-"
+  local t = classTag .. '"' .. (M.className or "Warlock") .. '" ' .. q.text
+  if q.raceName then t = t .. " " .. raceTag .. '"' .. q.raceName .. '"' end
+  return t
+end
+
 function M.roots(cfg)
-  local lo = math.min(cfg.watchMin or 57, 60)
+  local lo = math.min(cfg.watchMin or 59, 60)
   local out = { query(60, 60) }
   if lo <= 59 then out[#out + 1] = query(lo, 59) end
   return out
@@ -184,9 +198,9 @@ function M.fire(realm, cfg, now)
   M.mute()
   C_FriendList.SetWhoToUi(true)
   local origin = Enum and Enum.SocialWhoOrigin and Enum.SocialWhoOrigin.Social or 1
+  M.lastText = M.whoText(q)
   M.sending = true
-  C_FriendList.SendWho(q.text, origin,
-    { classIDs = { M.classID }, raceIDs = q.race and { q.race } or {}, uiMapIDs = {} })
+  C_FriendList.SendWho(M.lastText, origin)
   M.sending = false
   local tok = M.tok
   C_Timer.After(M.TIMEOUT + 1, function() M.timeout(tok) end)
