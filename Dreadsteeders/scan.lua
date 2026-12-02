@@ -15,8 +15,12 @@ local _, DS = ...
 local M = {}
 DS.scan = M
 
-M.MIN_GAP = 5            -- seconds between our sends (server throttle)
 M.TIMEOUT = 5            -- give up on a reply after this
+M.LATE_SEC = 10          -- a reply this soon after a timeout still counts as ours
+
+-- The gap between our sends. Measured, not assumed: auto mode starts at 3s, a missing reply
+-- (timeout) adds 1s, and 30 replies in a row try 1s less. /ds gap N fixes it.
+M.GAP_START, M.GAP_MIN, M.GAP_MAX, M.GAP_OK_STEP = 3, 2, 8, 30
 M.SPLIT_TTL = 6 * 3600   -- retry the unsplit query after this
 
 M.armed = true
@@ -141,28 +145,115 @@ M.nameQuery = nameQuery
 
 M.CHECK_FRESH_SEC = 15 * 60  -- don't name-check someone any scan has seen in the last 15 minutes
 
--- The watched warlocks to check by name this cycle: not seen (or checked) for longest first.
-function M.watchBatch(realm, cfg, now)
-  local n = cfg.checks or 5
-  if n <= 0 then return {} end
-  local pool = {}
+-- Batched name checks. /who's name filter matches part of a name, so c-"Warlock" 60 n-"ogg"
+-- returns every level 60 warlock with "ogg" in their name. Pick parts shared by many watched
+-- 59s and by few known 60s: one /who then checks a dozen watched names, and any of them who
+-- dinged comes back at 60.
+M.SUB_LIMIT = 30             -- known 60s a part may match (room left under the 50 cap)
+M.SUB_BAD_SEC = 6 * 3600     -- a part whose query hit the cap is not used again for this long
+
+-- Name parts of 2-4 letters. Never across the space in a two-word name.
+-- prefix mode: only the start of the first word (if /who turns out to match name starts only).
+function M.nameParts(name, mode)
+  local out, seen = {}, {}
+  local lower = name:lower()
+  local function add(p)
+    if not seen[p] then seen[p] = true out[#out + 1] = p end
+  end
+  if mode == "prefix" then
+    local w = lower:match("^(%S+)") or lower
+    for k = 2, math.min(4, #w) do add(w:sub(1, k)) end
+    return out
+  end
+  for w in lower:gmatch("%S+") do
+    for k = 2, 4 do
+      for i = 1, #w - k + 1 do add(w:sub(i, i + k - 1)) end
+    end
+  end
+  return out
+end
+
+local function subQuery(part, covers)
+  return { sub = part, covers = covers, key = "s/" .. part,
+           label = 'names with "' .. part .. '" (' .. #covers .. " watched)" }
+end
+M.subQuery = subQuery
+
+-- Watched warlocks due a check: not seen or checked for 15 minutes.
+function M.dueNames(realm, cfg, now)
+  local due = {}
   for _, rec in ipairs(DS.store.list(realm, "watching", cfg)) do
     local last = math.max(rec.lastSeen or 0, rec.checkedAt or 0)
-    if now - last >= M.CHECK_FRESH_SEC then pool[#pool + 1] = { rec = rec, last = last } end
+    if now - last >= M.CHECK_FRESH_SEC then due[#due + 1] = rec.name end
   end
-  table.sort(pool, function(a, b)
-    if a.last ~= b.last then return a.last < b.last end
-    return a.rec.name < b.rec.name
-  end)
-  local out = {}
-  for i = 1, math.min(n, #pool) do out[i] = nameQuery(pool[i].rec.name) end
+  table.sort(due)
+  return due
+end
+
+-- Greedy set cover: each query covers as many uncovered due names as it can, within the cost limit.
+function M.watchBatch(realm, cfg, now)
+  local n = cfg.checks or 8
+  if n <= 0 then return {} end
+  local due = M.dueNames(realm, cfg, now)
+  if #due == 0 then return {} end
+  local mode = cfg.nameMatch or "contains"
+  realm.subBad = realm.subBad or {}
+  for part, at in pairs(realm.subBad) do
+    if now - at >= M.SUB_BAD_SEC then realm.subBad[part] = nil end
+  end
+  -- how many known 60s each part would also return (always contains-style: the server's real matching)
+  local cost = {}
+  for name, rec in pairs(realm.locks) do
+    if (rec.level or 0) >= 60 then
+      for _, p in ipairs(M.nameParts(name, mode)) do cost[p] = (cost[p] or 0) + 1 end
+    end
+  end
+  local holders = {}
+  for _, name in ipairs(due) do
+    for _, p in ipairs(M.nameParts(name, mode)) do
+      if not realm.subBad[p] and (cost[p] or 0) <= M.SUB_LIMIT then
+        holders[p] = holders[p] or {}
+        table.insert(holders[p], name)
+      end
+    end
+  end
+  local covered, out = {}, {}
+  while #out < n do
+    local best, bestNew, bestCost
+    for p, names in pairs(holders) do
+      local new = 0
+      for _, nm in ipairs(names) do if not covered[nm] then new = new + 1 end end
+      if new > 0 then
+        local c = cost[p] or 0
+        if not best or new > bestNew or (new == bestNew and (c < bestCost or (c == bestCost and p < best))) then
+          best, bestNew, bestCost = p, new, c
+        end
+      end
+    end
+    if not best then break end
+    local covers = {}
+    for _, nm in ipairs(holders[best]) do
+      if not covered[nm] then covered[nm] = true covers[#covers + 1] = nm end
+    end
+    out[#out + 1] = subQuery(best, covers)
+  end
+  -- Anyone no part could cover gets a full-name check, while slots last.
+  for _, nm in ipairs(due) do
+    if #out >= n then break end
+    if not covered[nm] then
+      covered[nm] = true
+      out[#out + 1] = nameQuery(nm)
+    end
+  end
   return out
 end
 
 -- The text sent to the server for a query.
 function M.whoText(q)
   local classTag = WHO_TAG_CLASS or "c-"
-  if q.name then return classTag .. '"' .. (M.className or "Warlock") .. '" ' .. (WHO_TAG_NAME or "n-") .. '"' .. q.name .. '"' end
+  local nameTag = WHO_TAG_NAME or "n-"
+  if q.name then return classTag .. '"' .. (M.className or "Warlock") .. '" ' .. nameTag .. '"' .. q.name .. '"' end
+  if q.sub then return classTag .. '"' .. (M.className or "Warlock") .. '" 60 ' .. nameTag .. '"' .. q.sub .. '"' end
   local raceTag = WHO_TAG_RACE or "r-"
   local zoneTag = WHO_TAG_ZONE or "z-"
   local t = classTag .. '"' .. (M.className or "Warlock") .. '" ' .. q.text
@@ -179,7 +270,7 @@ function M.roots(cfg, zone)
 end
 
 function M.children(q)
-  if q.name then return nil end
+  if q.name or q.sub then return nil end
   if q.lo < q.hi then
     local out = {}
     for l = q.lo, q.hi do out[#out + 1] = query(l, l, nil, q.zone) end
@@ -283,7 +374,7 @@ function M.progress(realm, cfg, now)
   if key == "" then
     p.stage, p.text = "broad", "broad pass " .. sub .. " of " .. #stages[si].leaves
   elseif key == M.WATCH_KEY then
-    p.stage, p.text = "watch", "watch list check " .. sub .. " of " .. #stages[si].leaves
+    p.stage, p.text = "watch", "name check " .. sub .. " of " .. #stages[si].leaves
   else
     p.stage, p.zoneIndex = "zone", si - 2
     p.text = "zone " .. p.zoneIndex .. " of " .. p.zones
@@ -291,10 +382,45 @@ function M.progress(realm, cfg, now)
   return p
 end
 
--- Seconds until the 5s gap after a send is over (0 when clear).
+-- ---------------------------------------------------------------- the gap between sends
+
+function M.gapAuto()
+  local db = DS.db
+  if not db then return { gap = M.GAP_START, ok = 0 } end
+  if type(db.gapAuto) ~= "table" then db.gapAuto = { gap = M.GAP_START, ok = 0 } end
+  return db.gapAuto
+end
+
+function M.gap()
+  local cfg = DS.db and DS.db.settings
+  if cfg and type(cfg.gap) == "number" then return cfg.gap end
+  return M.gapAuto().gap
+end
+
+function M.gapIsAuto()
+  local cfg = DS.db and DS.db.settings
+  return not (cfg and type(cfg.gap) == "number")
+end
+
+local function gapReply()
+  if not M.gapIsAuto() then return end
+  local g = M.gapAuto()
+  g.ok = g.ok + 1
+  if g.ok >= M.GAP_OK_STEP and g.gap > M.GAP_MIN then
+    g.gap, g.ok = g.gap - 1, 0
+  end
+end
+
+local function gapTimeout()
+  if not M.gapIsAuto() then return end
+  local g = M.gapAuto()
+  g.gap, g.ok = math.min(g.gap + 1, M.GAP_MAX), 0
+end
+
+-- Seconds until the gap after a send is over (0 when clear).
 function M.gapLeft(now)
   if not M.lastSentAt then return 0 end
-  return math.max(0, M.MIN_GAP - (now - M.lastSentAt))
+  return math.max(0, M.gap() - (now - M.lastSentAt))
 end
 
 -- ---------------------------------------------------------------- arming (timer side, never sends)
@@ -343,11 +469,12 @@ end
 -- Returns true, query or false, reason ("busy", "wait", "whoopen", "noclass").
 function M.fire(realm, cfg, now)
   if M.pending and now - M.pending.sentAt < M.TIMEOUT then return false, "busy" end
-  if M.lastSentAt and now - M.lastSentAt < M.MIN_GAP then return false, "wait" end
+  if M.lastSentAt and now - M.lastSentAt < M.gap() then return false, "wait" end
   if M.whoWindowOpen() then return false, "whoopen" end
   if not M.classID and not M.resolveClass() then return false, "noclass" end
   local q = M.nextQuery(realm, cfg, now, true)
   M.tok = M.tok + 1
+  M.late = nil
   M.pending = { q = q, sentAt = now, tok = M.tok }
   M.lastSentAt = now
   M.armed = false
@@ -366,7 +493,10 @@ end
 
 function M.timeout(tok)
   if M.pending and M.pending.tok == tok then
+    -- Keep it a little longer: a slow reply still belongs to this query.
+    M.late = { q = M.pending.q, sentAt = M.pending.sentAt, untilAt = GetServerTime() + M.LATE_SEC }
     M.pending = nil
+    gapTimeout()
     local realm = DS.realm and DS.realm()
     if realm then realm.meta.timeouts = realm.meta.timeouts + 1 end
     M.unmute()
@@ -377,6 +507,7 @@ end
 -- Drop our pending query so their results are not mistaken for ours.
 function M.onForeignSend()
   if M.sending then return end
+  M.late = nil
   if M.pending then
     M.pending = nil
     if M.muted then M.unmute() end
@@ -390,8 +521,10 @@ function M.onWhoList(realm, cfg, now)
   local num, total = C_FriendList.GetNumWhoResults()
   num, total = num or 0, total or num or 0
   local mine = M.pending
+  if not mine and M.late and now <= M.late.untilAt then mine = M.late end
+  M.late = nil
   local src = mine and "scan" or "who"
-  local found, events = 0, {}
+  local found, events, dinged = 0, {}, 0
   for i = 1, num do
     local info = C_FriendList.GetWhoInfo(i)
     if info and M.isWarlock(info) then
@@ -404,15 +537,35 @@ function M.onWhoList(realm, cfg, now)
         name = M.normName(info.fullName), level = info.level, race = info.raceStr,
         guild = info.fullGuildName or "", zone = info.area, src = src,
       }, now)
-      if rec then events[#events + 1] = { rec = rec, event = ev } end
+      if rec then
+        events[#events + 1] = { rec = rec, event = ev }
+        if ev == "fresh" then dinged = dinged + 1 end
+      end
     end
   end
   if mine then
     M.pending = nil
     C_Timer.After(0, M.unmute)
+    if mine.untilAt and M.muted then M.unmute() end
     DS.store.noteScan(realm, now)
     local capped = total > num
-    M.last = { q = mine.q, num = num, total = total, warlocks = found, other = num - found, at = now, capped = capped }
+    M.last = { q = mine.q, num = num, total = total, warlocks = found, other = num - found, at = now,
+               capped = capped, latency = now - mine.sentAt, dinged = dinged }
+    realm.meta.latSum = (realm.meta.latSum or 0) + (now - mine.sentAt)
+    realm.meta.latN = (realm.meta.latN or 0) + 1
+    gapReply()
+    if mine.q.sub then
+      if capped then
+        realm.subBad = realm.subBad or {}
+        realm.subBad[mine.q.sub] = now
+      else
+        for _, nm in ipairs(mine.q.covers) do
+          local rec = realm.locks[nm]
+          if rec then rec.checkedAt = now end
+        end
+        M.last.covered = #mine.q.covers
+      end
+    end
     if mine.q.name then
       local rec = realm.locks[mine.q.name]
       if rec then rec.checkedAt = now end

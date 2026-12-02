@@ -156,11 +156,11 @@ do
   eq(DS.scan.last.warlocks, 3, "last scan counts warlocks")
   eq(DS.scan.last.other, 1, "and other classes")
   eq(realm.meta.scans, 1, "scan counted")
-  eq(b:GetText(), "|cff9d9d9dWait 4s|r", "5s wait shown right after the reply (reply came 1s after the send)")
-  eq(DreadsteedersFrame.scanBtn:GetText(), "Wait 4s", "window button counts down too")
+  eq(b:GetText(), "|cff9d9d9dWait 2s|r", "gap (3s auto) shown right after the reply (reply came 1s after the send)")
+  eq(DreadsteedersFrame.scanBtn:GetText(), "Wait 2s", "window button counts down too")
   eq(DreadsteedersFrame.scanBtn:IsEnabled(), false, "and is disabled")
   check(b.sub:GetText():find("next: any zone (2 of 2)", 1, true), "next step under the button: " .. tostring(b.sub:GetText()))
-  S.advance(3)
+  S.advance(1)
   eq(b:GetText(), "|cff9d9d9dWait 1s|r", "wait counts down")
   S.advance(1)
   check(b:GetText():find("^Scan ") ~= nil, "clickable again after 5s: " .. tostring(b:GetText()))
@@ -498,7 +498,7 @@ do
   local S, DS = boot({ settings = { watchMin = 57, interval = 60 } })
   login(S)
   eq(DS.db.settings.watchMin, 59, "v0.1.0 default 57 moves to 59")
-  eq(DS.db.version, 2, "db version 2")
+  eq(DS.db.version, 3, "db version 3")
   local S2, DS2 = boot({ version = 2, settings = { watchMin = 57 } })
   login(S2)
   eq(DS2.db.settings.watchMin, 57, "a 57 chosen after v0.2.0 is kept")
@@ -614,73 +614,193 @@ do
   eq(DS.scan.whoText(kids[1]), 'c-"Warlock" 60 r-"Human" z-"Ironforge"', "race + zone text")
 end
 
--- ================================================================ watch list name checks: the Fresh 60s feed
+-- ================================================================ batched name checks: the Fresh 60s feed
 do
   local S, DS = boot(nil)
   login(S)
   local realm = DS.realm()
-  local function click(rows, total)
+  local cfg = DS.db.settings
+
+  -- name parts never cross the space, prefix mode only uses the first word's start
+  local parts = DS.scan.nameParts("Nibbles Cogglebot", "contains")
+  local spaced = false
+  for _, p in ipairs(parts) do if p:find(" ", 1, true) then spaced = true end end
+  check(not spaced, "no name part spans the space")
+  local has = {}
+  for _, p in ipairs(parts) do has[p] = true end
+  check(has["ogg"] and has["ni"] and has["lebo"], "parts from both words, 2-4 letters")
+  eq(table.concat(DS.scan.nameParts("Nibbles Cogglebot", "prefix"), ","), "ni,nib,nibb", "prefix mode: first word starts")
+
+  -- 40 watched 59s an hour stale, 60 known 60s
+  local syll = { "ka", "zor", "mel", "dra", "vin", "tok", "bel", "rux" }
+  local watched = {}
+  for i = 1, 40 do
+    local nm = syll[(i % 8) + 1] .. syll[((i * 3) % 8) + 1] .. "lock " .. string.char(96 + (i % 26) + 1) .. "x" .. i
+    watched[#watched + 1] = nm
+    DS.store.observe(realm, cfg, { name = nm, level = 59 }, S.now - 3600)
+  end
+  for i = 1, 60 do DS.store.observe(realm, cfg, { name = syll[(i % 8) + 1] .. syll[((i * 5) % 8) + 1] .. "lock Six" .. i, level = 60 }, S.now - 3600) end
+  local batch = DS.scan.watchBatch(realm, cfg, S.now)
+  check(#batch <= cfg.checks, "batch fits in " .. cfg.checks .. " queries: " .. #batch)
+  local covered = {}
+  for _, q in ipairs(batch) do
+    if q.sub then for _, nm in ipairs(q.covers) do covered[nm] = true end else covered[q.name] = true end
+  end
+  local n = 0
+  for _ in pairs(covered) do n = n + 1 end
+  eq(n, 40, "all 40 watched names covered by " .. #batch .. " queries")
+  local maxCost = 0
+  for _, q in ipairs(batch) do
+    if q.sub then
+      local c = 0
+      for name, rec in pairs(realm.locks) do if rec.level >= 60 and name:lower():find(q.sub, 1, true) then c = c + 1 end end
+      if c > maxCost then maxCost = c end
+    end
+  end
+  check(maxCost <= DS.scan.SUB_LIMIT, "no query expected to return more than 30 known 60s: " .. maxCost)
+  check(batch[1].sub and #batch[1].covers >= 5, "first query covers many names: " .. tostring(batch[1].label))
+  eq(DS.scan.whoText(batch[1]), 'c-"Warlock" 60 n-"' .. batch[1].sub .. '"', "batch query text")
+
+  -- end to end through the simulated server: one watched 59 has dinged
+  local dinger = batch[1].covers[2]
+  S.population = {}
+  for _, nm in ipairs(watched) do S.population[#S.population + 1] = S.lock(nm, nm == dinger and 60 or 59) end
+  local function click()
     S.now = S.now + 6
     S.runAfter()
     SlashCmdList.DREADSTEEDERS("scan")
-    local text = S.whoSent[#S.whoSent].text
-    S.whoReply(rows or {}, total)
-    return text
+    S.serve()
+    return S.whoSent[#S.whoSent].text
   end
-  -- three 59s seen an hour ago, one seen just now
-  for _, n in ipairs({ "Kittyy Formann", "Bake Bean", "Ezee Mode" }) do
-    DS.store.observe(realm, DS.db.settings, { name = n, level = 59 }, S.now - 3600)
-  end
-  DS.store.observe(realm, DS.db.settings, { name = "Recent Lock", level = 59 }, S.now)
-  eq(click(), 'c-"Warlock" 60', "broad 60")
-  eq(click(), 'c-"Warlock" 59', "broad 59")
-  local p = DS.scan.progress(realm, DS.db.settings, S.now)
-  eq(p.stage, "watch", "then the watch list stage")
-  eq(p.text, "watch list check 1 of 3", "three due (the one seen just now is skipped)")
-  -- the first watched 59 is online and 60 now: that is the fresh ding
-  local t1 = click({ S.lock("Bake Bean", 60, { area = "Winterspring" }) })
-  eq(t1, 'c-"Warlock" n-"Bake Bean"', "name check text")
-  eq(realm.locks["Bake Bean"].status, "fresh", "a watched 59 found at 60 by name is Fresh")
-  check(S.printedText():find("Bake Bean|r just hit 60", 1, true), "and announced")
-  local t2 = click()
-  eq(t2, 'c-"Warlock" n-"Ezee Mode"', "second name check, batch held in order")
-  eq(DS.scan.last.offline, true, "nobody returned = offline")
-  eq(realm.locks["Ezee Mode"].checkedAt, S.now, "offline check recorded")
-  eq(click({ S.lock("Kittyy Formann", 59) }), 'c-"Warlock" n-"Kittyy Formann"', "third name check")
-  eq(realm.locks["Kittyy Formann"].status, "watching", "still 59, still watching")
-  local p2 = DS.scan.progress(realm, DS.db.settings, S.now)
-  eq(p2.stage, "zone", "zones after the name checks")
-  eq(p2.text, "zone 1 of " .. p2.zones, "progress shows zone 1 of N")
-  -- status band in the window
+  S.population0 = S.population
+  S.population = {}            -- the broad pass sees nobody (everyone out of view)
+  click() click()
+  S.population = S.population0
+  local p = DS.scan.progress(realm, cfg, S.now)
+  eq(p.stage, "watch", "name checks after the broad pass")
+  eq(p.text, "name check 1 of " .. #DS.scan.batch, "progress counts the batch")
+  local sent = click()
+  check(sent:find(' 60 n-"', 1, true), "batch query sent: " .. sent)
+  eq(realm.locks[dinger].status, "fresh", "the watched 59 now at 60 is Fresh")
+  check(S.printedText():find(dinger .. "|r just hit 60", 1, true), "and announced")
+  eq(DS.scan.last.covered, #DS.scan.batch[1].covers, "every covered name marked checked")
+  eq(DS.scan.last.dinged, 1, "one ding in that batch")
+  eq(realm.locks[batch[1].covers[1]].checkedAt, S.now, "covered names get checkedAt")
+  local q2 = DS.scan.batch[2]
+  eq(DS.scan.nextQuery(realm, cfg, S.now, false).key, q2.key, "batch held in order inside the stage")
+
+  -- the status band
   SlashCmdList.DREADSTEEDERS("")
   local f = DreadsteedersFrame
-  check(f.status:GetText():find("then: level 60 in Azshara", 1, true) or f.status:GetText():find("Next: level 60 in Azshara", 1, true), "status line names the next zone: " .. tostring(f.status:GetText()))
-  check(f.statusRight:GetText():find("zone 1 of", 1, true), "status shows how far down the zones")
-  check(f.status2:GetText():find("Last: check Kittyy Formann: online", 1, true), "last result line: " .. tostring(f.status2:GetText()))
-  check(DreadsteedersScanButton.sub:GetText():find("next: 1/" .. p2.zones .. "  Azshara", 1, true), "floating button shows zone 1/N: " .. tostring(DreadsteedersScanButton.sub:GetText()))
-  -- during a zone scan the band says so
+  check(f.status2:GetText():find("checked, 1 now 60", 1, true), "last line: checked + dings: " .. tostring(f.status2:GetText()))
+  check(f.statusRight:GetText():find("gap 3s (auto)", 1, true), "band shows the gap: " .. tostring(f.statusRight:GetText()))
+  check(DreadsteedersScanButton.sub:GetText():find("next: name check 2 of", 1, true), "floating button: " .. tostring(DreadsteedersScanButton.sub:GetText()))
+
+  -- a capped part is not trusted: names stay due, part benched
+  local q = DS.scan.subQuery("zz", { watched[5] })
+  DS.scan.pending = { q = q, sentAt = S.now, tok = 500 }
+  local fifty = {}
+  for i = 1, 50 do fifty[i] = S.lock("Zz Filler" .. i, 60) end
+  local before = realm.locks[watched[5]].checkedAt
+  S.whoReply(fifty, 70)
+  eq(realm.locks[watched[5]].checkedAt, before, "capped part: names not marked checked")
+  check(realm.subBad.zz ~= nil, "capped part benched")
+  local reuse = false
+  for _, bq in ipairs(DS.scan.watchBatch(realm, cfg, S.now + 3600)) do if bq.sub == "zz" then reuse = true end end
+  check(not reuse, "benched part not reused")
+
+  -- leftovers get a full-name check
+  local S2, DS2 = boot(nil)
+  login(S2)
+  local r2 = DS2.realm()
+  DS2.store.observe(r2, DS2.db.settings, { name = "Qj", level = 59 }, S2.now - 3600)
+  for i = 1, 40 do DS2.store.observe(r2, DS2.db.settings, { name = "Qj" .. i, level = 60 }, S2.now - 3600) end
+  local b2 = DS2.scan.watchBatch(r2, DS2.db.settings, S2.now)
+  eq(b2[1] and b2[1].name, "Qj", "no affordable part: full-name check")
+  eq(DS2.scan.whoText(b2[1]), 'c-"Warlock" n-"Qj"', "full-name text")
+  SlashCmdList.DREADSTEEDERS("match prefix")
+  eq(DS2.db.settings.nameMatch, "prefix", "/ds match prefix")
+  SlashCmdList.DREADSTEEDERS("match nonsense")
+  eq(DS2.db.settings.nameMatch, "prefix", "bad match mode refused")
+  SlashCmdList.DREADSTEEDERS("checks 0")
+  eq(#DS2.scan.watchBatch(r2, DS2.db.settings, S2.now), 0, "checks 0 turns name checks off")
+  local nq = DS2.scan.nextQuery(r2, DS2.db.settings, S2.now, false)
+  check(nq ~= nil and nq.sub == nil, "an empty stage is skipped, not a dead end")
+end
+
+-- ================================================================ adaptive gap
+do
+  local S, DS = boot(nil)
+  login(S)
+  eq(DS.scan.gap(), 3, "auto gap starts at 3s")
+  SlashCmdList.DREADSTEEDERS("scan")
+  S.runAfter()                 -- no reply: the timeout runs
+  eq(DS.scan.gap(), 4, "a timeout adds 1s")
+  eq(DS.realm().meta.timeouts, 1, "timeout counted")
+  -- the slow reply arrives within 10s: still ours, not a typed /who
+  S.now = S.now + 7
+  S.whoReply({ S.lock("Slow Lock", 59) })
+  eq(DS.realm().locks["Slow Lock"].src, "scan", "late reply counted as our scan")
+  eq(DS.scan.last.latency, 7, "latency recorded")
+  -- 30 good replies step it back down, floor 2
+  for _ = 1, 30 do
+    S.now = S.now + 10
+    S.runAfter()
+    SlashCmdList.DREADSTEEDERS("scan")
+    S.whoReply({})
+  end
+  eq(DS.scan.gap(), 3, "30 replies in a row: 1s less")
+  for _ = 1, 90 do
+    S.now = S.now + 10
+    S.runAfter()
+    SlashCmdList.DREADSTEEDERS("scan")
+    S.whoReply({})
+  end
+  eq(DS.scan.gap(), 2, "never below 2s")
+  -- a click inside the gap does nothing
+  S.now = S.now + 10
+  S.runAfter()
+  SlashCmdList.DREADSTEEDERS("scan")
+  local sends = #S.whoSent
+  S.whoReply({})
+  S.now = S.now + 1
+  SlashCmdList.DREADSTEEDERS("scan")
+  eq(#S.whoSent, sends, "no send 1s after the last one")
+  S.now = S.now + 1
+  SlashCmdList.DREADSTEEDERS("scan")
+  eq(#S.whoSent, sends + 1, "sends once the 2s gap is over")
+  S.whoReply({})
+  -- fixed gap
+  SlashCmdList.DREADSTEEDERS("gap 5")
+  eq(DS.scan.gap(), 5, "/ds gap 5 fixes it")
   S.now = S.now + 6
   S.runAfter()
   SlashCmdList.DREADSTEEDERS("scan")
-  DS.ui.refreshButton()
-  eq(f.status:GetText(), "Scanning: level 60 in Azshara...", "status while scanning")
-  eq(DreadsteedersScanButton.sub:GetText(), "|cff9d9d9dAzshara|r", "under the button while scanning")
-  S.whoReply({})
-  -- next cycle: Ezee Mode (checked offline just now) is not re-checked first
-  local guard = 0
-  repeat
-    local t = click({ S.lock("Filler", 60, { area = "Felwood" }) })
-    guard = guard + 1
-  until t == 'c-"Warlock" 59' or guard > 100
-  S.now = S.now + 20 * 60
-  local batch = DS.scan.watchBatch(realm, DS.db.settings, S.now)
-  eq(batch[1].name, "Recent Lock", "longest unseen first (now due: last seen over 15 min ago)")
-  SlashCmdList.DREADSTEEDERS("checks 0")
-  eq(#DS.scan.watchBatch(realm, DS.db.settings, S.now), 0, "checks 0 turns name checks off")
-  local q = DS.scan.nextQuery(realm, DS.db.settings, S.now, false)
-  check(q ~= nil and q.zone ~= nil, "an empty stage is skipped, not a dead end")
-  SlashCmdList.DREADSTEEDERS("checks 25")
-  eq(DS.db.settings.checks, 0, "checks over 20 refused")
+  S.runAfter()
+  eq(DS.scan.gap(), 5, "a fixed gap ignores timeouts")
+  SlashCmdList.DREADSTEEDERS("gap 1")
+  eq(DS.scan.gap(), 5, "gap under 2 refused")
+  SlashCmdList.DREADSTEEDERS("gap auto")
+  eq(DS.scan.gapIsAuto(), true, "/ds gap auto")
+  SlashCmdList.DREADSTEEDERS("stats")
+  check(S.printedText():find("gap 2s (auto)", 1, true), "stats show the gap: ")
+  check(S.printedText():find("avg reply", 1, true), "stats show reply time")
+  -- a typed /who after a timeout is not taken for ours
+  S.now = S.now + 10
+  S.runAfter()
+  SlashCmdList.DREADSTEEDERS("scan")
+  S.runAfter()
+  C_FriendList.SendWho("Felwood", 2)
+  S.whoReply({ S.lock("Typed After", 59) })
+  eq(DS.realm().locks["Typed After"].src, "who", "a typed /who clears the late window")
+end
+
+-- ================================================================ migration v3
+do
+  local S, DS = boot({ version = 2, settings = { checks = 5, watchMin = 59 } })
+  login(S)
+  eq(DS.db.settings.checks, 8, "v0.4.0 default checks 5 moves to 8")
+  eq(DS.db.settings.nameMatch, "contains", "match mode default")
 end
 
 print(string.format("%d passed, %d failed", passed, failures))

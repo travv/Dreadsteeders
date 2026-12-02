@@ -119,9 +119,10 @@ function M.buttonTooltip(owner)
     "Bind a key to it under Key Bindings > AddOns > Dreadsteeders.",
     " ",
     "Next: " .. p.label .. "  (" .. p.text .. ")",
-    string.format("Cycle step %d of %d: level 60 and %s with no zone, a few watched %ss checked by name, then %d zones at 60 and %s.",
+    string.format("Cycle step %d of %d: level 60 and %s with no zone, name checks of the watched %ss, then %d zones at 60 and %s.",
       p.step, p.steps, M.watchRange(), M.watchRange(), p.zones, M.watchRange()),
-    "After each /who the button waits 5s (server limit).",
+    "Name checks ask for level 60 warlocks whose names share a few letters, so one /who checks many watched names.",
+    "After each /who the button waits " .. DS.scan.gap() .. "s" .. (DS.scan.gapIsAuto() and " (measured; it backs off if the server drops a reply)." or "."),
   }
   if not DS.scan.armed and not DS.scan.pending then
     lines[#lines + 1] = "Glows again in " .. DS.scan.secondsLeft(t) .. "s; you can click before then."
@@ -180,7 +181,7 @@ function M.refreshButton()
   local p = DS.scan.pending and { stage = "now" } or DS.scan.progress(realm, DS.db.settings, t)
   if DS.scan.pending then
     local q = DS.scan.pending.q
-    b.sub:SetText(GRAY .. (q.zone or (q.name and ("checking " .. q.name)) or "any zone") .. "|r")
+    b.sub:SetText(GRAY .. (q.zone or (q.name and ("checking " .. q.name)) or (q.sub and ('names with "' .. q.sub .. '"')) or "any zone") .. "|r")
   else
     b.sub:SetText(GRAY .. "next: " .. M.shortProgress(p) .. "|r")
   end
@@ -200,13 +201,17 @@ function M.statusLines(t)
     local p = DS.scan.progress(realm, cfg, t)
     local gap = DS.scan.gapLeft(t)
     line1 = (gap > 0 and ("Wait " .. gap .. "s, then: ") or "Next: ") .. p.label
-    right = p.text .. "   |   step " .. p.step .. " of " .. p.steps
+    right = p.text .. "   |   step " .. p.step .. " of " .. p.steps .. "   |   gap " .. DS.scan.gap() .. "s"
+      .. (DS.scan.gapIsAuto() and " (auto)" or "")
   end
   local last, line2 = DS.scan.last, ""
   if last then
     local what
     if last.q.name then
       what = last.offline and "offline" or "online"
+    elseif last.q.sub then
+      what = last.capped and ("too many matches (server had " .. last.total .. "), will use other name parts")
+        or (last.covered .. " checked, " .. (last.dinged or 0) .. " now 60")
     else
       what = last.warlocks .. " warlocks" .. (last.capped and (" (server had " .. last.total .. ", showed " .. last.num .. ")") or "")
     end

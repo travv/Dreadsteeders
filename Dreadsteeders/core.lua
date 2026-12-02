@@ -16,7 +16,9 @@ local function initDB()
   db.settings = type(db.settings) == "table" and db.settings or {}
   -- v2: the watch level default moved from 57 to 59 (busy realm). Old saves stored 57 as a default.
   if (db.version or 1) < 2 and db.settings.watchMin == 57 then db.settings.watchMin = 59 end
-  db.version = 2
+  -- v3: checks now counts batched queries (each covers many names); the old default was 5.
+  if (db.version or 1) < 3 and db.settings.checks == 5 then db.settings.checks = 8 end
+  db.version = 3
   for k, v in pairs(DS.store.DEFAULTS) do
     if db.settings[k] == nil then db.settings[k] = v end
   end
@@ -85,6 +87,8 @@ function DS.cmd.stats()
   say(string.format("%d scans, %.1f h watched (baseline %d h%s), %d cap hits, %d timeouts.",
     m.scans, m.coverageSec / 3600, DS.db.settings.baselineHours,
     DS.store.baselineDone(realm, DS.db.settings) and ", done" or "", m.capHits, m.timeouts))
+  say(string.format("gap %ds (%s), avg reply %.1fs over %d replies.", DS.scan.gap(),
+    DS.scan.gapIsAuto() and "auto" or "fixed", (m.latSum or 0) / math.max(1, m.latN or 0), m.latN or 0))
 end
 
 function DS.cmd.debug()
@@ -104,8 +108,10 @@ function DS.cmd.debug()
   local p = DS.scan.progress(realm, DS.db.settings, t)
   say("next: " .. p.label .. " (" .. p.text .. ", step " .. p.step .. " of " .. p.steps .. ")")
   local batch = {}
-  for i, q in ipairs(DS.scan.batch or {}) do batch[i] = q.name end
-  say("name checks this cycle: " .. (#batch > 0 and table.concat(batch, ", ") or "none due"))
+  for i, q in ipairs(DS.scan.batch or {}) do batch[i] = q.sub and ('"' .. q.sub .. '" x' .. #q.covers) or q.name end
+  say(#DS.scan.dueNames(realm, DS.db.settings, t) .. " watched due a check; name checks this cycle: "
+    .. (#batch > 0 and table.concat(batch, ", ") or "none due"))
+  say(string.format("gap %ds (%s), match %s", DS.scan.gap(), DS.scan.gapIsAuto() and "auto" or "fixed", DS.db.settings.nameMatch))
   if DS.scan.lastText then say("last /who sent: " .. DS.scan.lastText) end
   local l = DS.scan.last
   if l then
@@ -125,7 +131,9 @@ local HELP = {
   "/ds stats : counts and baseline progress",
   "/ds dismiss Name / undismiss Name : hide or restore one warlock",
   "/ds watch N : lowest level watched, 57 to 59 (now %d)",
-  "/ds checks N : watched warlocks checked by name each cycle, 0 to 20 (now %d)",
+  "/ds checks N : name-check queries per cycle, 0 to 20; each covers many watched names (now %d)",
+  "/ds gap N|auto : seconds between /who sends, 2 to 10, or auto-measured (now %s)",
+  "/ds match contains|prefix : how /who matches part of a name (now %s)",
   "/ds interval N : seconds between armings (30 or more, now %d)",
   "/ds sound on|off : sound when a fresh 60 is found (now %s)",
   "/ds button on|off : show or hide the scan button",
@@ -140,6 +148,8 @@ local function help()
     if line:find("watch N", 1, true) then say(line:format(cfg.watchMin))
     elseif line:find("interval N", 1, true) then say(line:format(cfg.interval))
     elseif line:find("checks N", 1, true) then say(line:format(cfg.checks))
+    elseif line:find("gap N", 1, true) then say(line:format(DS.scan.gap() .. "s" .. (DS.scan.gapIsAuto() and " auto" or "")))
+    elseif line:find("match contains", 1, true) then say(line:format(cfg.nameMatch))
     elseif line:find("sound on", 1, true) then say(line:format(cfg.sound and "on" or "off"))
     else say(line) end
   end
@@ -171,7 +181,24 @@ local function slash(msg)
     local n = tonumber(rest)
     if not n or n < 0 or n > 20 then say("checks must be 0 to 20 (now " .. DS.db.settings.checks .. ").") return end
     DS.db.settings.checks = math.floor(n)
-    say(DS.db.settings.checks .. " watched warlocks checked by name each cycle.")
+    DS.scan.batch = nil
+    say(DS.db.settings.checks .. " name-check queries per cycle.")
+  elseif cmd == "gap" then
+    if rest == "auto" then
+      DS.db.settings.gap = nil
+      say("gap measured automatically (now " .. DS.scan.gap() .. "s).")
+      return
+    end
+    local n = tonumber(rest)
+    if not n or n < 2 or n > 10 then say("gap must be 2 to 10 seconds, or auto.") return end
+    DS.db.settings.gap = math.floor(n)
+    say("gap fixed at " .. DS.db.settings.gap .. "s.")
+    DS.ui.refreshButton()
+  elseif cmd == "match" then
+    if rest ~= "contains" and rest ~= "prefix" then say("match must be contains or prefix (now " .. DS.db.settings.nameMatch .. ").") return end
+    DS.db.settings.nameMatch = rest
+    DS.scan.batch = nil
+    say("name parts now match by " .. rest .. ".")
   elseif cmd == "interval" then
     local n = tonumber(rest)
     if not n or n < 30 then say("interval must be 30 seconds or more.") return end

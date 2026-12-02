@@ -195,6 +195,7 @@ function S.serve()
   local text = q.text
   local class = text:match('c%-"([^"]+)"')
   local race = text:match('r%-"([^"]+)"')
+  local namePart = text:match('n%-"([^"]+)"')
   local stripped = text:gsub('%a%-"[^"]*"', "")
   local lo, hi = stripped:match("(%d+)%-(%d+)")
   if not lo then lo = stripped:match("(%d+)") hi = lo end
@@ -204,7 +205,10 @@ function S.serve()
   for _, id in ipairs(q.filters and q.filters.raceIDs or {}) do exRace[id] = true end
   local rows = {}
   for _, p in ipairs(S.population or {}) do
-    local ok = (not class or p.classStr == class) and (not race or p.raceStr == race)
+    local nm = p.fullName:lower()
+    local nameOk = not namePart or (S.nameMatch == "prefix" and nm:sub(1, #namePart) == namePart:lower())
+      or (S.nameMatch ~= "prefix" and nm:find(namePart:lower(), 1, true) ~= nil)
+    local ok = nameOk and (not class or p.classStr == class) and (not race or p.raceStr == race)
       and (not lo or (p.level >= lo and p.level <= hi))
       and not exClass[CLASS_IDS[p.filename] or 0] and not exRace[RACE_IDS[p.raceStr] or 0]
     if ok then rows[#rows + 1] = p end
