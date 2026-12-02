@@ -22,7 +22,8 @@ A WoW: Forever addon that finds warlocks who just reached level 60. It keeps a s
 - SavedVariables are written at reload/logout. Read-back was flaky in the beta, so confirm in game.
 
 ## Style
-- Stock game look: Blizzard templates (`ButtonFrameTemplate`, `UIPanelButtonTemplate`, `PanelTabButtonTemplate`). Warlock class color for names in chat only.
+- Flat dark look (v0.6.0, Travis: "sleeker, not crazy glass"): solid Dracula panels (`#282a36` body, `#21222c` header/cards, `#44475a` 1px borders), purple `#bd93f9` as the one accent (armed Scan button, tab underline, level 60), Geist / Geist SemiBold / Geist Mono from `media/` (OFL). No Blizzard frame templates and no translucency. Hue meaning: green = fresh ding, orange = probably-new 60, cyan = 59 / broad pass, pink = name checks, purple = zones, comment `#6272a4` = secondary text. GameTooltip and the right-click menu stay stock.
+- The stub returns a function for any missing field, so guard optional children with `type(x) == "table"`.
 - Plain-English labels, a tooltip on every button, tab and column header, and an empty state per tab.
 - No em-dashes (U+2014) anywhere, code comments included. US spelling. Times in Central Time.
 - No libraries.

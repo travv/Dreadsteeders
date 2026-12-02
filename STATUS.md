@@ -1,6 +1,10 @@
 # Status
 
-## Now: v0.5.0 (2026-12-01)
+## Now: v0.6.0 (2026-12-01)
+
+- **New look** (Travis: prettier, sleeker, not glass). Flat dark Dracula window: darker header with the title in purple, flat tabs with a colored underline and live counts, a status card (stage chip such as ZONE 4/23, next query, thin progress bar, last result), small-caps column headers, zebra rows with hover highlight, colored cells (green fresh ding, orange probably-new, purple 60, cyan 59). Flat Scan buttons: purple when armed (soft pulse), neutral when ready with the re-arm countdown on the right, dimmed while waiting. Green "N new" pill on the floating button. Geist fonts bundled. Untested in game: send a screenshot of the window and the floating button.
+
+## v0.5.0 (2026-12-01)
 
 Travis: checking ~200 watched 59s one name per /who is far too slow. (Friends-list watcher, chat keywords and Felsteed check offered and declined.)
 - **Batched name checks.** /who's `n-"..."` matches part of a name, so `c-"Warlock" 60 n-"ogg"` checks every watched name containing "ogg" at once. A greedy set cover picks 2-4 letter parts (never across the space) shared by many due names and by at most 30 known 60s. Simulated: 200 watched vs 300 known 60s = 35 queries for all of them, the first 8 cover 117 (prefix mode: 71). Capped replies don't mark names checked and bench that part for 6h. `/ds checks N` = queries per cycle (default 8; v0.4.0's 5 migrates to 8). `/ds match prefix` if /who only matches name starts.

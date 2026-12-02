@@ -136,7 +136,7 @@ do
   eq(S.whoToUi, true, "results routed to the UI event, not chat")
   check(b:GetText():find("Scanning...", 1, true), "button shows the scan in flight")
   eq(DreadsteedersFrame.scanBtn:IsEnabled(), false, "window Scan button disabled while scanning")
-  eq(b.sub:GetText(), "|cff9d9d9dany zone|r", "under the button: what is being scanned")
+  eq(b.sub:GetText(), "any zone", "under the button: what is being scanned")
 
   -- second click while waiting
   b:GetScript("OnClick")(b, "LeftButton", false)
@@ -156,14 +156,15 @@ do
   eq(DS.scan.last.warlocks, 3, "last scan counts warlocks")
   eq(DS.scan.last.other, 1, "and other classes")
   eq(realm.meta.scans, 1, "scan counted")
-  eq(b:GetText(), "|cff9d9d9dWait 2s|r", "gap (3s auto) shown right after the reply (reply came 1s after the send)")
+  eq(b:GetText(), "Wait 2s", "gap (3s auto) shown right after the reply (reply came 1s after the send)")
   eq(DreadsteedersFrame.scanBtn:GetText(), "Wait 2s", "window button counts down too")
   eq(DreadsteedersFrame.scanBtn:IsEnabled(), false, "and is disabled")
   check(b.sub:GetText():find("next: any zone (2 of 2)", 1, true), "next step under the button: " .. tostring(b.sub:GetText()))
   S.advance(1)
-  eq(b:GetText(), "|cff9d9d9dWait 1s|r", "wait counts down")
+  eq(b:GetText(), "Wait 1s", "wait counts down")
   S.advance(1)
-  check(b:GetText():find("^Scan ") ~= nil, "clickable again after 5s: " .. tostring(b:GetText()))
+  eq(b:GetText(), "Scan", "clickable again after the gap")
+  check(b.timer:GetText():find("^%d+s$") ~= nil, "re-arm countdown on the right: " .. tostring(b.timer:GetText()))
   eq(DreadsteedersFrame.scanBtn:IsEnabled(), true, "window button enabled again")
 
   -- the timer arms but never sends
@@ -801,6 +802,49 @@ do
   login(S)
   eq(DS.db.settings.checks, 8, "v0.4.0 default checks 5 moves to 8")
   eq(DS.db.settings.nameMatch, "contains", "match mode default")
+end
+
+-- ================================================================ look (flat Dracula style)
+do
+  local S, DS = boot(nil)
+  login(S)
+  local C = DS.ui.C
+  local function same(c1, c2) return c1 and c2 and math.abs(c1[1] - c2[1]) < 0.01 and math.abs(c1[2] - c2[2]) < 0.01 and math.abs(c1[3] - c2[3]) < 0.01 end
+  local b = DreadsteedersScanButton
+  check(same(rawget(b.bg, "_color"), C.purple), "armed scan button is purple")
+  check(same(rawget(b.label, "_tc"), C.bg), "with dark text")
+  eq(b.glow:IsShown(), true, "and a soft pulse")
+  SlashCmdList.DREADSTEEDERS("scan")
+  check(same(rawget(b.bg, "_color"), C.dim), "scanning: dimmed")
+  check(same(rawget(b.label, "_tc"), C.comment), "with muted text")
+  eq(b.glow:IsShown(), false, "no pulse while scanning")
+  S.whoReply({ S.lock("Look Lock", 59) })
+  S.now = S.now + 10
+  DS.ui.refreshButton()
+  check(same(rawget(b.bg, "_color"), C.line), "ready but not armed: neutral")
+  eq(b.pill:IsShown(), false, "no badge pill with nothing new")
+  SlashCmdList.DREADSTEEDERS("inject 60 Look Lock")
+  eq(b.pill:IsShown(), true, "badge pill for a fresh 60")
+  eq(b.badge:GetText(), "1 new", "badge text")
+
+  SlashCmdList.DREADSTEEDERS("")
+  local f = DreadsteedersFrame
+  eq(f.Tabs[1].under:IsShown(), true, "selected tab underlined")
+  eq(f.Tabs[2].under:IsShown(), false, "others not")
+  eq(f.Tabs[1].count:GetText(), "1", "fresh tab count")
+  eq(f.Tabs[3].count:GetText(), "1", "all 60s tab count")
+  check(same(rawget(f.Tabs[1].label, "_tc"), C.fg), "selected tab text bright")
+  check(same(rawget(f.Tabs[2].label, "_tc"), C.comment), "other tab text muted")
+  check(same(rawget(f.rows[1].cells[5], "_tc"), C.green), "fresh ding text green")
+  check(same(rawget(f.rows[1].cells[3], "_tc"), C.purple), "level 60 purple")
+  check(f.chip.label:GetText():find("^ANY ZONE %d/%d$") ~= nil, "stage chip: " .. tostring(f.chip.label:GetText()))
+  check(same(rawget(f.chip.bg, "_color"), C.cyan), "broad pass chip cyan")
+  check(f.barFill:GetWidth() >= 1, "progress bar drawn")
+  DS.ui.selectTab(2)
+  eq(f.Tabs[2].under:IsShown(), true, "underline follows the tab")
+  check(same(rawget(f.Tabs[1].label, "_tc"), C.comment), "old tab muted again")
+  f.close:GetScript("OnClick")()
+  eq(f:IsShown(), false, "close button hides the window")
 end
 
 print(string.format("%d passed, %d failed", passed, failures))

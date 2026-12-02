@@ -34,6 +34,9 @@ for f in $(grep -E '^[A-Za-z_]+\.lua' "$CHECK/Dreadsteeders/Dreadsteeders.toc");
   [ -s "$CHECK/Dreadsteeders/$f" ] || { echo "STOP: $f listed in the TOC but missing or empty in the zip"; exit 1; }
 done
 [ -s "$CHECK/Dreadsteeders/Bindings.xml" ] || { echo "STOP: Bindings.xml missing from the zip"; exit 1; }
+for f in media/Geist-Regular.ttf media/Geist-SemiBold.ttf media/GeistMono-Regular.ttf media/OFL.txt; do
+  [ -s "$CHECK/Dreadsteeders/$f" ] || { echo "STOP: $f missing from the zip"; exit 1; }
+done
 echo "zip OK: $(unzip -l "$ZIP" | tail -1)"
 rm -rf "$CHECK"
 

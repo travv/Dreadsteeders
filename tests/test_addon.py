@@ -215,6 +215,13 @@ class Manifest(unittest.TestCase):
         self.assertEqual(listed[0], "db.lua")
         self.assertEqual(listed[-1], "core.lua")
 
+    def test_media_shipped(self):
+        ui = (ADDON / "ui.lua").read_text()
+        for n in ("Geist-Regular.ttf", "Geist-SemiBold.ttf", "GeistMono-Regular.ttf"):
+            self.assertTrue((ADDON / "media" / n).stat().st_size > 10000, n)
+            self.assertIn(f'"{n}"', ui, f"ui.lua references {n}")
+        self.assertIn("SIL Open Font License", (ADDON / "media" / "OFL.txt").read_text())
+
     def test_binding_matches_button(self):
         xml = (ADDON / "Bindings.xml").read_text()
         self.assertIn('name="CLICK DreadsteedersScanButton:LeftButton"', xml)

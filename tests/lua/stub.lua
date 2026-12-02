@@ -150,6 +150,11 @@ function Widget:GetScript(name) return rawget(self, "_scripts")[name] end
 function Widget:RegisterEvent(name) rawget(self, "_events")[name] = true end
 function Widget:UnregisterEvent(name) rawget(self, "_events")[name] = nil end
 function Widget:IsEventRegistered(name) return rawget(self, "_events")[name] == true end
+function Widget:SetColorTexture(r, g, b, a) rawset(self, "_color", { r, g, b, a }) end
+function Widget:SetTextColor(r, g, b, a) rawset(self, "_tc", { r, g, b, a }) end
+function Widget:SetWidth(w) rawset(self, "_w", w) end
+function Widget:GetWidth() return rawget(self, "_w") or 0 end
+function Widget:GetStringWidth() return #(tostring(rawget(self, "_text") or "")) * 6 end
 function Widget:SetEnabled(v) rawset(self, "_enabled", v and true or false) end
 function Widget:IsEnabled() return rawget(self, "_enabled") ~= false end
 function Widget:IsPlaying() return rawget(self, "_playing") == true end
