@@ -87,6 +87,12 @@ function M.buildButton()
   badge:SetPoint("BOTTOMRIGHT", b, "TOPRIGHT", 0, 1)
   b.badge = badge
 
+  local sub = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  sub:SetPoint("TOP", b, "BOTTOM", 0, -2)
+  sub:SetWidth(220)
+  sub:SetWordWrap(false)
+  b.sub = sub
+
   b:SetScript("OnClick", function(self, button, down)
     if not M.wantClick(down) or IsShiftKeyDown() then return end
     if button == "RightButton" then M.toggle() else DS.cmd.scan() end
@@ -106,15 +112,20 @@ end
 
 function M.buttonTooltip(owner)
   local realm, cfg, t = DS.realm(), DS.db.settings, now()
-  local q, n, zones = DS.scan.peek(realm, cfg, t)
+  local p = DS.scan.progress(realm, cfg, t)
   local lines = {
-    "Left-click: scan once (one /who for warlocks at " .. M.watchRange() .. " or 60).",
+    "Left-click: send the next /who in the cycle.",
     "Right-click: open the list.  Shift-drag: move this button.",
     "Bind a key to it under Key Bindings > AddOns > Dreadsteeders.",
     " ",
-    "Next query: " .. q.label,
-    "One cycle: the broad pass, then " .. zones .. " zones one by one (" .. n .. " clicks).",
+    "Next: " .. p.label .. "  (" .. p.text .. ")",
+    string.format("Cycle step %d of %d: level 60 and %s with no zone, a few watched %ss checked by name, then %d zones at 60 and %s.",
+      p.step, p.steps, M.watchRange(), M.watchRange(), p.zones, M.watchRange()),
+    "After each /who the button waits 5s (server limit).",
   }
+  if not DS.scan.armed and not DS.scan.pending then
+    lines[#lines + 1] = "Glows again in " .. DS.scan.secondsLeft(t) .. "s; you can click before then."
+  end
   local last = DS.scan.last
   if last then
     lines[#lines + 1] = string.format("Last scan: %s, %d warlocks, %s ago%s", last.q.label, last.warlocks,
@@ -125,27 +136,92 @@ function M.buttonTooltip(owner)
   tooltip(owner, "Dreadsteeders", lines)
 end
 
+local GRAY = "|cff9d9d9d"
+
+-- Button text, whether a click would scan, and whether it glows.
+function M.buttonState(t)
+  if DS.scan.pending then return "Scanning...", false, false end
+  local gap = DS.scan.gapLeft(t)
+  if gap > 0 then return "Wait " .. gap .. "s", false, false end
+  if DS.scan.armed then return "Scan now", true, true end
+  return "Scan " .. GRAY .. DS.scan.secondsLeft(t) .. "s|r", true, false
+end
+
+-- Short "where in the cycle" line under the floating button.
+function M.shortProgress(p)
+  if p.stage == "zone" then return p.zoneIndex .. "/" .. p.zones .. "  " .. (p.q.zone or "") end
+  if p.stage == "watch" then return "name check " .. p.text:match("(%d+ of %d+)$") end
+  return "any zone (" .. p.text:match("(%d+ of %d+)$") .. ")"
+end
+
 function M.refreshButton()
+  local t = now()
+  local text, ready, glow = M.buttonState(t)
+  local f = M.frame
+  if f and f.scanBtn then
+    f.scanBtn:SetText(text)
+    f.scanBtn:SetEnabled(ready)
+  end
   local b = M.button
   if not b then return end
   if not DS.db.settings.showButton then b:Hide() return end
   b:Show()
-  local t = now()
-  if DS.scan.pending then
-    b:SetText("Scanning...")
-    b.glow:Hide()
-    b.pulse:Stop()
-  elseif DS.scan.armed then
-    b:SetText("Scan now")
+  -- The floating button stays clickable while waiting (right-click opens the list), so it only
+  -- looks disabled; a left-click during the wait does nothing.
+  b:SetText(ready and text or (GRAY .. text .. "|r"))
+  if glow then
     b.glow:Show()
     if not b.pulse:IsPlaying() then b.pulse:Play() end
   else
-    b:SetText("Scan in " .. DS.scan.secondsLeft(t) .. "s")
     b.glow:Hide()
     b.pulse:Stop()
   end
-  local unseen = DS.store.unseen(DS.realm())
+  local realm = DS.realm()
+  local p = DS.scan.pending and { stage = "now" } or DS.scan.progress(realm, DS.db.settings, t)
+  if DS.scan.pending then
+    local q = DS.scan.pending.q
+    b.sub:SetText(GRAY .. (q.zone or (q.name and ("checking " .. q.name)) or "any zone") .. "|r")
+  else
+    b.sub:SetText(GRAY .. "next: " .. M.shortProgress(p) .. "|r")
+  end
+  local unseen = DS.store.unseen(realm)
   b.badge:SetText(unseen > 0 and (LOCK .. unseen .. " new|r") or "")
+  M.refreshStatus()
+end
+
+-- The two status lines in the band under the window title.
+function M.statusLines(t)
+  local realm, cfg = DS.realm(), DS.db.settings
+  local line1, right
+  if DS.scan.pending then
+    line1 = "Scanning: " .. DS.scan.pending.q.label .. "..."
+    right = ""
+  else
+    local p = DS.scan.progress(realm, cfg, t)
+    local gap = DS.scan.gapLeft(t)
+    line1 = (gap > 0 and ("Wait " .. gap .. "s, then: ") or "Next: ") .. p.label
+    right = p.text .. "   |   step " .. p.step .. " of " .. p.steps
+  end
+  local last, line2 = DS.scan.last, ""
+  if last then
+    local what
+    if last.q.name then
+      what = last.offline and "offline" or "online"
+    else
+      what = last.warlocks .. " warlocks" .. (last.capped and (" (server had " .. last.total .. ", showed " .. last.num .. ")") or "")
+    end
+    line2 = GRAY .. "Last: " .. last.q.label .. ": " .. what .. ", " .. DS.store.ago(t - last.at) .. " ago|r"
+  end
+  return line1, right, line2
+end
+
+function M.refreshStatus()
+  local f = M.frame
+  if not f or not f:IsShown() or not f.status then return end
+  local l1, r, l2 = M.statusLines(now())
+  f.status:SetText(l1)
+  f.statusRight:SetText(r)
+  f.status2:SetText(l2)
 end
 
 -- ================================================================ list window
@@ -221,6 +297,24 @@ function M.buildFrame()
   empty:SetJustifyH("CENTER")
   f.empty = empty
 
+  -- status band under the title: what is scanning / next, where in the cycle, the last result
+  local status = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  status:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -30)
+  status:SetPoint("TOPRIGHT", f, "TOPRIGHT", -200, -30)
+  status:SetJustifyH("LEFT")
+  status:SetWordWrap(false)
+  f.status = status
+  local statusRight = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  statusRight:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -30)
+  statusRight:SetJustifyH("RIGHT")
+  f.statusRight = statusRight
+  local status2 = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  status2:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -44)
+  status2:SetPoint("TOPRIGHT", f, "TOPRIGHT", -16, -44)
+  status2:SetJustifyH("LEFT")
+  status2:SetWordWrap(false)
+  f.status2 = status2
+
   local footer = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
   footer:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 16, 8)
   footer:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -120, 8)
@@ -231,7 +325,7 @@ function M.buildFrame()
   local scanBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
   scanBtn:SetSize(96, 22)
   scanBtn:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -8, 4)
-  scanBtn:SetText("Scan")
+  scanBtn:SetText("Scan now")
   scanBtn:SetScript("OnClick", function() DS.cmd.scan() end)
   scanBtn:SetScript("OnEnter", function(self) M.buttonTooltip(self) end)
   scanBtn:SetScript("OnLeave", hideTip)
@@ -324,6 +418,7 @@ function M.render()
     M.refreshButton()
   end
   f.footer:SetText(M.footerText(realm, #list, t))
+  M.refreshStatus()
 end
 
 function M.footerText(realm, shown, t)

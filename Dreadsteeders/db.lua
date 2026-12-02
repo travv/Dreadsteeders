@@ -23,6 +23,7 @@ M.DEFAULTS = {
   watchMin = 59,          -- lowest level tracked (57 or 58 on a quiet realm)
   freshDays = 7,          -- fresh / new60 age out to old60 after this
   baselineHours = 6,      -- hours of scan coverage before a first sighting at 60 counts as new60
+  checks = 5,             -- watched warlocks checked by name each cycle
   sound = false,
   showButton = true,
 }

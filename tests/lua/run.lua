@@ -134,12 +134,14 @@ do
   eq(sent.text, 'c-"Warlock" 60', "first query is warlocks at 60, as typed /who text")
   eq(sent.filters, nil, "no structured filters (on Forever they EXCLUDE classes)")
   eq(S.whoToUi, true, "results routed to the UI event, not chat")
-  eq(b:GetText(), "Scanning...", "button shows the scan in flight")
+  check(b:GetText():find("Scanning...", 1, true), "button shows the scan in flight")
+  eq(DreadsteedersFrame.scanBtn:IsEnabled(), false, "window Scan button disabled while scanning")
+  eq(b.sub:GetText(), "|cff9d9d9dany zone|r", "under the button: what is being scanned")
 
   -- second click while waiting
   b:GetScript("OnClick")(b, "LeftButton", false)
   eq(#S.whoSent, 1, "no second send while pending")
-  check(S.printedText():find("still waiting", 1, true), "says why")
+  check(not S.printedText():find("not scanning", 1, true), "no chat spam for a click while waiting")
 
   S.now = S.now + 1
   S.whoReply({ S.lock("Summ Bert", 60, { fullGuildName = "Night Watch" }), S.lock("Some Mage", 60, { filename = "MAGE", classStr = "Mage" }),
@@ -154,7 +156,15 @@ do
   eq(DS.scan.last.warlocks, 3, "last scan counts warlocks")
   eq(DS.scan.last.other, 1, "and other classes")
   eq(realm.meta.scans, 1, "scan counted")
-  check(b:GetText():find("^Scan in %d+s$") ~= nil, "countdown after a scan: " .. tostring(b:GetText()))
+  eq(b:GetText(), "|cff9d9d9dWait 4s|r", "5s wait shown right after the reply (reply came 1s after the send)")
+  eq(DreadsteedersFrame.scanBtn:GetText(), "Wait 4s", "window button counts down too")
+  eq(DreadsteedersFrame.scanBtn:IsEnabled(), false, "and is disabled")
+  check(b.sub:GetText():find("next: any zone (2 of 2)", 1, true), "next step under the button: " .. tostring(b.sub:GetText()))
+  S.advance(3)
+  eq(b:GetText(), "|cff9d9d9dWait 1s|r", "wait counts down")
+  S.advance(1)
+  check(b:GetText():find("^Scan ") ~= nil, "clickable again after 5s: " .. tostring(b:GetText()))
+  eq(DreadsteedersFrame.scanBtn:IsEnabled(), true, "window button enabled again")
 
   -- the timer arms but never sends
   S.advance(120)
@@ -602,6 +612,75 @@ do
   local kids = DS.scan.leaves(realm, DS.db.settings, S.now, "Ironforge")
   eq(kids[1].key, "60/r1/zIronforge", "capped zone query splits by race in the zone")
   eq(DS.scan.whoText(kids[1]), 'c-"Warlock" 60 r-"Human" z-"Ironforge"', "race + zone text")
+end
+
+-- ================================================================ watch list name checks: the Fresh 60s feed
+do
+  local S, DS = boot(nil)
+  login(S)
+  local realm = DS.realm()
+  local function click(rows, total)
+    S.now = S.now + 6
+    S.runAfter()
+    SlashCmdList.DREADSTEEDERS("scan")
+    local text = S.whoSent[#S.whoSent].text
+    S.whoReply(rows or {}, total)
+    return text
+  end
+  -- three 59s seen an hour ago, one seen just now
+  for _, n in ipairs({ "Kittyy Formann", "Bake Bean", "Ezee Mode" }) do
+    DS.store.observe(realm, DS.db.settings, { name = n, level = 59 }, S.now - 3600)
+  end
+  DS.store.observe(realm, DS.db.settings, { name = "Recent Lock", level = 59 }, S.now)
+  eq(click(), 'c-"Warlock" 60', "broad 60")
+  eq(click(), 'c-"Warlock" 59', "broad 59")
+  local p = DS.scan.progress(realm, DS.db.settings, S.now)
+  eq(p.stage, "watch", "then the watch list stage")
+  eq(p.text, "watch list check 1 of 3", "three due (the one seen just now is skipped)")
+  -- the first watched 59 is online and 60 now: that is the fresh ding
+  local t1 = click({ S.lock("Bake Bean", 60, { area = "Winterspring" }) })
+  eq(t1, 'c-"Warlock" n-"Bake Bean"', "name check text")
+  eq(realm.locks["Bake Bean"].status, "fresh", "a watched 59 found at 60 by name is Fresh")
+  check(S.printedText():find("Bake Bean|r just hit 60", 1, true), "and announced")
+  local t2 = click()
+  eq(t2, 'c-"Warlock" n-"Ezee Mode"', "second name check, batch held in order")
+  eq(DS.scan.last.offline, true, "nobody returned = offline")
+  eq(realm.locks["Ezee Mode"].checkedAt, S.now, "offline check recorded")
+  eq(click({ S.lock("Kittyy Formann", 59) }), 'c-"Warlock" n-"Kittyy Formann"', "third name check")
+  eq(realm.locks["Kittyy Formann"].status, "watching", "still 59, still watching")
+  local p2 = DS.scan.progress(realm, DS.db.settings, S.now)
+  eq(p2.stage, "zone", "zones after the name checks")
+  eq(p2.text, "zone 1 of " .. p2.zones, "progress shows zone 1 of N")
+  -- status band in the window
+  SlashCmdList.DREADSTEEDERS("")
+  local f = DreadsteedersFrame
+  check(f.status:GetText():find("then: level 60 in Azshara", 1, true) or f.status:GetText():find("Next: level 60 in Azshara", 1, true), "status line names the next zone: " .. tostring(f.status:GetText()))
+  check(f.statusRight:GetText():find("zone 1 of", 1, true), "status shows how far down the zones")
+  check(f.status2:GetText():find("Last: check Kittyy Formann: online", 1, true), "last result line: " .. tostring(f.status2:GetText()))
+  check(DreadsteedersScanButton.sub:GetText():find("next: 1/" .. p2.zones .. "  Azshara", 1, true), "floating button shows zone 1/N: " .. tostring(DreadsteedersScanButton.sub:GetText()))
+  -- during a zone scan the band says so
+  S.now = S.now + 6
+  S.runAfter()
+  SlashCmdList.DREADSTEEDERS("scan")
+  DS.ui.refreshButton()
+  eq(f.status:GetText(), "Scanning: level 60 in Azshara...", "status while scanning")
+  eq(DreadsteedersScanButton.sub:GetText(), "|cff9d9d9dAzshara|r", "under the button while scanning")
+  S.whoReply({})
+  -- next cycle: Ezee Mode (checked offline just now) is not re-checked first
+  local guard = 0
+  repeat
+    local t = click({ S.lock("Filler", 60, { area = "Felwood" }) })
+    guard = guard + 1
+  until t == 'c-"Warlock" 59' or guard > 100
+  S.now = S.now + 20 * 60
+  local batch = DS.scan.watchBatch(realm, DS.db.settings, S.now)
+  eq(batch[1].name, "Recent Lock", "longest unseen first (now due: last seen over 15 min ago)")
+  SlashCmdList.DREADSTEEDERS("checks 0")
+  eq(#DS.scan.watchBatch(realm, DS.db.settings, S.now), 0, "checks 0 turns name checks off")
+  local q = DS.scan.nextQuery(realm, DS.db.settings, S.now, false)
+  check(q ~= nil and q.zone ~= nil, "an empty stage is skipped, not a dead end")
+  SlashCmdList.DREADSTEEDERS("checks 25")
+  eq(DS.db.settings.checks, 0, "checks over 20 refused")
 end
 
 print(string.format("%d passed, %d failed", passed, failures))

@@ -132,9 +132,37 @@ local function query(lo, hi, race, zone)
 end
 M.query = query
 
+-- A name check: one watched warlock, asked for by name. Finds them at any level, so a 59 who
+-- has dinged shows up at 60 even when every 60 query is full.
+local function nameQuery(name)
+  return { name = name, key = "n/" .. name, label = "check " .. name }
+end
+M.nameQuery = nameQuery
+
+M.CHECK_FRESH_SEC = 15 * 60  -- don't name-check someone any scan has seen in the last 15 minutes
+
+-- The watched warlocks to check by name this cycle: not seen (or checked) for longest first.
+function M.watchBatch(realm, cfg, now)
+  local n = cfg.checks or 5
+  if n <= 0 then return {} end
+  local pool = {}
+  for _, rec in ipairs(DS.store.list(realm, "watching", cfg)) do
+    local last = math.max(rec.lastSeen or 0, rec.checkedAt or 0)
+    if now - last >= M.CHECK_FRESH_SEC then pool[#pool + 1] = { rec = rec, last = last } end
+  end
+  table.sort(pool, function(a, b)
+    if a.last ~= b.last then return a.last < b.last end
+    return a.rec.name < b.rec.name
+  end)
+  local out = {}
+  for i = 1, math.min(n, #pool) do out[i] = nameQuery(pool[i].rec.name) end
+  return out
+end
+
 -- The text sent to the server for a query.
 function M.whoText(q)
   local classTag = WHO_TAG_CLASS or "c-"
+  if q.name then return classTag .. '"' .. (M.className or "Warlock") .. '" ' .. (WHO_TAG_NAME or "n-") .. '"' .. q.name .. '"' end
   local raceTag = WHO_TAG_RACE or "r-"
   local zoneTag = WHO_TAG_ZONE or "z-"
   local t = classTag .. '"' .. (M.className or "Warlock") .. '" ' .. q.text
@@ -151,6 +179,7 @@ function M.roots(cfg, zone)
 end
 
 function M.children(q)
+  if q.name then return nil end
   if q.lo < q.hi then
     local out = {}
     for l = q.lo, q.hi do out[#out + 1] = query(l, l, nil, q.zone) end
@@ -182,13 +211,18 @@ function M.leaves(realm, cfg, now, zone)
   return out
 end
 
--- The cycle: the broad pass, then each zone in turn, then back to the broad pass.
--- Stage key "" is the broad pass; otherwise the zone name.
+-- The cycle: the broad pass, then name checks of a few watched 59s, then each zone in turn,
+-- then back to the broad pass. Stage keys: "" = broad pass, "@watch" = name checks, else the zone.
+-- The name-check batch is picked when the cycle enters that stage and then held, so checking a
+-- name (which moves it to the back of the queue) does not shift the rest of the batch.
+M.WATCH_KEY = "@watch"
+
 function M.stages(realm, cfg, now)
   for key, at in pairs(realm.splits) do
     if now - at >= M.SPLIT_TTL then realm.splits[key] = nil end
   end
-  local out = { { key = "", leaves = M.leaves(realm, cfg, now) } }
+  if M.pos.stage ~= M.WATCH_KEY or not M.batch then M.batch = M.watchBatch(realm, cfg, now) end
+  local out = { { key = "", leaves = M.leaves(realm, cfg, now) }, { key = M.WATCH_KEY, leaves = M.batch } }
   for _, z in ipairs(M.zoneList(realm, now)) do
     out[#out + 1] = { key = z, leaves = M.leaves(realm, cfg, now, z) }
   end
@@ -212,9 +246,12 @@ function M.nextQuery(realm, cfg, now, advance)
     end
     si = si or 1
   end
-  if sub > #stages[si].leaves then
+  -- Move past a finished stage, and past empty ones (no name checks due, say).
+  local hops = 0
+  while sub > #stages[si].leaves and hops <= #stages do
     si = si % #stages + 1
     sub = 1
+    hops = hops + 1
   end
   local q = stages[si].leaves[sub]
   if advance then M.pos = { stage = stages[si].key, sub = sub + 1 } end
@@ -226,7 +263,38 @@ function M.peek(realm, cfg, now)
   local q, stages = M.nextQuery(realm, cfg, now, false)
   local n = 0
   for _, st in ipairs(stages) do n = n + #st.leaves end
-  return q, n, #stages - 1
+  return q, n, #stages - 2
+end
+
+-- Where the cycle is, for the button and the window. Describes the NEXT query.
+-- { label, stage = "broad"|"watch"|"zone", text = "zone 4 of 23", step, steps, zoneIndex, zones }
+function M.progress(realm, cfg, now)
+  local q, stages, si = M.nextQuery(realm, cfg, now, false)
+  local step, steps = 0, 0
+  for i, st in ipairs(stages) do
+    if i < si then step = step + #st.leaves end
+    steps = steps + #st.leaves
+  end
+  local sub = (stages[si].key == M.pos.stage) and M.pos.sub or 1
+  if sub > #stages[si].leaves then sub = 1 end
+  step = step + sub
+  local p = { q = q, label = q and q.label or "", step = step, steps = steps, zones = #stages - 2 }
+  local key = stages[si].key
+  if key == "" then
+    p.stage, p.text = "broad", "broad pass " .. sub .. " of " .. #stages[si].leaves
+  elseif key == M.WATCH_KEY then
+    p.stage, p.text = "watch", "watch list check " .. sub .. " of " .. #stages[si].leaves
+  else
+    p.stage, p.zoneIndex = "zone", si - 2
+    p.text = "zone " .. p.zoneIndex .. " of " .. p.zones
+  end
+  return p
+end
+
+-- Seconds until the 5s gap after a send is over (0 when clear).
+function M.gapLeft(now)
+  if not M.lastSentAt then return 0 end
+  return math.max(0, M.MIN_GAP - (now - M.lastSentAt))
 end
 
 -- ---------------------------------------------------------------- arming (timer side, never sends)
@@ -345,6 +413,11 @@ function M.onWhoList(realm, cfg, now)
     DS.store.noteScan(realm, now)
     local capped = total > num
     M.last = { q = mine.q, num = num, total = total, warlocks = found, other = num - found, at = now, capped = capped }
+    if mine.q.name then
+      local rec = realm.locks[mine.q.name]
+      if rec then rec.checkedAt = now end
+      M.last.offline = found == 0
+    end
     if mine.q.zone then
       local z = zoneStat(realm, mine.q.zone)
       z.lastAt = now

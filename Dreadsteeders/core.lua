@@ -70,7 +70,8 @@ local REASONS = {
 -- Called only from a click, a key binding or a typed slash command (all hardware events).
 function DS.cmd.scan()
   local ok, why = DS.scan.fire(DS.realm(), DS.db.settings, now())
-  if not ok then say("not scanning: " .. (REASONS[why] or tostring(why))) end
+  -- busy / wait show on the buttons themselves; only say the reasons a player can act on.
+  if not ok and why ~= "busy" and why ~= "wait" then say("not scanning: " .. (REASONS[why] or tostring(why))) end
   DS.ui.refreshButton()
   return ok
 end
@@ -100,8 +101,11 @@ function DS.cmd.debug()
   end
   table.sort(skipped)
   if #skipped > 0 then say("skipped, empty lately: " .. table.concat(skipped, ", ")) end
-  local nextQ = DS.scan.peek(realm, DS.db.settings, t)
-  say("next: " .. nextQ.label)
+  local p = DS.scan.progress(realm, DS.db.settings, t)
+  say("next: " .. p.label .. " (" .. p.text .. ", step " .. p.step .. " of " .. p.steps .. ")")
+  local batch = {}
+  for i, q in ipairs(DS.scan.batch or {}) do batch[i] = q.name end
+  say("name checks this cycle: " .. (#batch > 0 and table.concat(batch, ", ") or "none due"))
   if DS.scan.lastText then say("last /who sent: " .. DS.scan.lastText) end
   local l = DS.scan.last
   if l then
@@ -121,6 +125,7 @@ local HELP = {
   "/ds stats : counts and baseline progress",
   "/ds dismiss Name / undismiss Name : hide or restore one warlock",
   "/ds watch N : lowest level watched, 57 to 59 (now %d)",
+  "/ds checks N : watched warlocks checked by name each cycle, 0 to 20 (now %d)",
   "/ds interval N : seconds between armings (30 or more, now %d)",
   "/ds sound on|off : sound when a fresh 60 is found (now %s)",
   "/ds button on|off : show or hide the scan button",
@@ -134,6 +139,7 @@ local function help()
     local cfg = DS.db.settings
     if line:find("watch N", 1, true) then say(line:format(cfg.watchMin))
     elseif line:find("interval N", 1, true) then say(line:format(cfg.interval))
+    elseif line:find("checks N", 1, true) then say(line:format(cfg.checks))
     elseif line:find("sound on", 1, true) then say(line:format(cfg.sound and "on" or "off"))
     else say(line) end
   end
@@ -161,6 +167,11 @@ local function slash(msg)
     DS.db.settings.watchMin = math.floor(n)
     say("watching warlocks at " .. DS.ui.watchRange() .. " (and 60).")
     DS.ui.relabel()
+  elseif cmd == "checks" then
+    local n = tonumber(rest)
+    if not n or n < 0 or n > 20 then say("checks must be 0 to 20 (now " .. DS.db.settings.checks .. ").") return end
+    DS.db.settings.checks = math.floor(n)
+    say(DS.db.settings.checks .. " watched warlocks checked by name each cycle.")
   elseif cmd == "interval" then
     local n = tonumber(rest)
     if not n or n < 30 then say("interval must be 30 seconds or more.") return end
